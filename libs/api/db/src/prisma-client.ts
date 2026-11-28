@@ -84,6 +84,17 @@ export const SESSION_PRIVILEGES_SQL = `SELECT r.rolsuper AS superuser,
                   AND pg_catalog.has_table_privilege(c.oid, 'INSERT')) AS journal_insert,
        EXISTS (SELECT FROM pg_catalog.pg_class c
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public' AND c.relname = 'security_events'
+                  AND pg_catalog.has_table_privilege(c.oid, 'SELECT')) AS journal_select,
+       EXISTS (SELECT FROM pg_catalog.pg_class c
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public' AND c.relname = 'security_events'
+                  AND (pg_catalog.has_table_privilege(c.oid,
+                         'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
+                       OR pg_catalog.has_any_column_privilege(c.oid,
+                            'SELECT, INSERT, UPDATE, REFERENCES'))) AS journal_any,
+       EXISTS (SELECT FROM pg_catalog.pg_class c
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                 CROSS JOIN pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
                                                    'REFERENCES', 'TRIGGER', 'MAINTAIN']) AS p(privilege)
                 WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
@@ -106,6 +117,8 @@ const sessionPrivilegesSchema = z.strictObject({
   can_create: z.boolean(),
   search_path: z.string().max(1024),
   journal_insert: z.boolean(),
+  journal_select: z.boolean(),
+  journal_any: z.boolean(),
   beyond_journal: z.boolean(),
 });
 
@@ -171,10 +184,15 @@ export async function assertLeastPrivilegedSession(
   if (privileges?.can_create !== false) reasons.push('création dans le schéma public');
   if (privileges?.search_path !== API_SEARCH_PATH) reasons.push('chemin de recherche');
   if (scope === 'app') {
-    // Le journal ne s'écrit que sur son pool : aucun code du propriétaire des tables ne s'y exécute.
+    // Le journal ne s'écrit et ne se lit que sur son pool (lot 4 : `amg_app` n'y a plus aucun
+    // droit) : aucun code du propriétaire des tables ne s'y exécute.
+    const journalAny = privileges?.journal_any !== false;
     if (privileges?.journal_insert !== false) reasons.push('écriture du journal hors de son pool');
+    else if (journalAny) reasons.push('droit sur le journal hors de son pool');
   } else {
     if (privileges?.journal_insert !== true) reasons.push('écriture du journal impossible');
+    // Lecture future du journal par l'atelier : sur ce pool seulement.
+    if (privileges?.journal_select !== true) reasons.push('lecture du journal impossible');
     if (privileges?.beyond_journal !== false) reasons.push('droits hors du journal');
   }
   if (reasons.length > 0) throw new DatabaseRoleError(reasons);

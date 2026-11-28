@@ -704,6 +704,28 @@ check "restore-gate : restauration réussie" test "$GATE_RC" = 0
 check "restore-gate : fenêtre contrôlée avant la création de la base neuve" \
   awk '/rolcanlogin/ && !l { l = NR } /CREATE DATABASE amg_restore/ && !c { c = NR } END { exit !(l && c && l < c) }' "$GATE_SQL"
 check "restore-gate : ancienne base fermée à amg_app et amg_migrator" gate_sql_has 'FROM PUBLIC, amg_app, amg_migrator'
+
+# --- restore-test : droits d'amg_app sur le journal, trois états (ADR-0024, section 10) ----------
+(
+  # shellcheck source=deploy/bin/amg-common.sh
+  source "$BIN/amg-common.sh"
+  rights() { amg_app_journal_rights_ok "$@" >/dev/null; }
+  check "droits du journal : avant le rôle du journal, SELECT et INSERT" rights f f 'INSERT,SELECT'
+  refute "droits du journal : avant le rôle du journal, SELECT seul refusé" rights f f 'SELECT'
+  check "droits du journal : après le rôle du journal, SELECT seul" rights t f 'SELECT'
+  refute "droits du journal : après le rôle du journal, INSERT refusé" rights t f 'INSERT,SELECT'
+  refute "droits du journal : après le rôle du journal, aucun droit refusé" rights t f ''
+  check "droits du journal : après le retrait de la lecture, aucun droit" rights t t ''
+  refute "droits du journal : après le retrait de la lecture, SELECT refusé" rights t t 'SELECT'
+  refute "droits du journal : après le retrait de la lecture, UPDATE refusé" rights t t 'UPDATE'
+  refute "droits du journal : lecture retirée sans rôle du journal refusée" rights f t ''
+  check "restore-test : contrôle des trois états branché" \
+    grep -qF 'amg_app_journal_rights_ok "$journal_role_expected" "$journal_read_revoked"' "$BIN/restore-test.sh"
+  check "restore-test : empreinte sous amg_journal après le rôle du journal" \
+    grep -qF '[ "$journal_role_expected" = t ] && fingerprint_role=amg_journal' "$BIN/restore-test.sh"
+  echo "$passed" >>"$T/passed"
+  exit "$failures"
+) || failures=$((failures + $?))
 check "restore-gate : ancienne base fermée à amg_journal" grep -qE 'ON DATABASE amg_avant_[0-9]{12} FROM amg_journal$' "$GATE_SQL"
 check "restore-gate : journal restauré vérifié par la fonction de l'état stabilisé" gate_sql_has 'select amg_guard.security_events_settled_violation()'
 run_gate etat-non-stabilise STUB_VIOLATION='cliquet du rôle du journal non posé (rejouer roles.sql)'

@@ -393,6 +393,28 @@ amg_traefik_rule_problems() {
 # public ET d'un type de la liste blanche (ceux que créent les migrations : tables, données,
 # séquences, valeurs par défaut, contraintes, index, déclencheurs, types, fonctions, droits,
 # commentaires), sinon refus (code 1) dès `list` : la liste n'est pas utilisable.
+# Droits d'amg_app sur le journal attendus d'une base restaurée selon les migrations qu'elle a
+# appliquées (ADR-0024, section 10) : avant 20261127120000_journal_role, « INSERT,SELECT » ; après
+# lui et avant …_journal_app_read_revoke, « SELECT » ; après le retrait de la lecture, aucun droit
+# (« »). $1 : rôle du journal appliqué (t|f), $2 : lecture retirée (t|f), $3 : droits lus (liste
+# triée, séparée par des virgules). Rend 0 si conforme ; sinon affiche l'état attendu et rend 1
+# (retrait de la lecture sans rôle du journal compris : état impossible).
+amg_app_journal_rights_ok() {
+  local expected
+  case "$1/$2" in
+    f/f) expected='INSERT,SELECT' ;;
+    t/f) expected='SELECT' ;;
+    t/t) expected='' ;;
+    *)
+      printf 'migrations incohérentes (lecture retirée sans rôle du journal)\n'
+      return 1
+      ;;
+  esac
+  [ "$3" = "$expected" ] && return 0
+  printf 'attendu « %s »\n' "$expected"
+  return 1
+}
+
 amg_restore_list_filter() {
   local line body status=0
   local entry_re='^[0-9]+; [0-9]+ [0-9]+ (.+)$'

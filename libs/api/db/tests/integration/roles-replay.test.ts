@@ -170,7 +170,7 @@ describe('sessions du superutilisateur', () => {
   });
 });
 
-describe('cliquet du rôle du journal (migration 20261127120000_journal_role)', () => {
+describe('cliquets du rôle du journal (20261127120000_journal_role) et de la lecture (lot 4)', () => {
   let superuser: pg.Client;
 
   beforeAll(async () => {
@@ -192,13 +192,63 @@ describe('cliquet du rôle du journal (migration 20261127120000_journal_role)', 
     expect(await settled()).toBeNull();
   });
 
-  it('cliquet effacé, état final : signalé, puis reposé par le rejeu', async () => {
+  it('cliquets effacés, état final : signalés, puis reposés par le rejeu', async () => {
     await superuser.query('BEGIN');
     try {
+      await superuser.query('DELETE FROM amg_guard.journal_reader_split');
       await superuser.query('DELETE FROM amg_guard.journal_writer_split');
       expect(await settled()).toBe('cliquet du rôle du journal non posé (rejouer roles.sql)');
     } finally {
       await superuser.query('ROLLBACK');
+    }
+    await superuser.query('BEGIN');
+    try {
+      await superuser.query('DELETE FROM amg_guard.journal_reader_split');
+      expect(await settled()).toBe('cliquet de lecture non posé (rejouer roles.sql)');
+    } finally {
+      await superuser.query('ROLLBACK');
+    }
+  });
+
+  it('cliquet de lecture effacé : reposé par le rejeu de roles.sql', async () => {
+    await superuser.query('DELETE FROM amg_guard.journal_reader_split');
+    try {
+      expect(await settled()).toBe('cliquet de lecture non posé (rejouer roles.sql)');
+    } finally {
+      await superuser.query(ROLES_SQL);
+    }
+    expect(await settled()).toBeNull();
+    const marker = await superuser.query<{ split: boolean }>(
+      'SELECT split FROM amg_guard.journal_reader_split',
+    );
+    expect(marker.rows).toEqual([{ split: true }]);
+  });
+
+  it('état intermédiaire du lot 3 (amg_app en lecture) sans marqueur : admis, rejeu sans marqueur', async () => {
+    // Base au lot 3 : SELECT d'amg_app encore présent, aucun cliquet de lecture. Le rejeu réussit
+    // et ne pose pas le marqueur (amg_app a encore un droit).
+    await superuser.query('DELETE FROM amg_guard.journal_reader_split');
+    await superuser.query('GRANT SELECT ON public.security_events TO amg_app');
+    try {
+      expect(await settled()).toBeNull();
+      await superuser.query(ROLES_SQL);
+      const marker = await superuser.query('SELECT 1 FROM amg_guard.journal_reader_split');
+      expect(marker.rows).toEqual([]);
+    } finally {
+      await superuser.query('REVOKE SELECT ON public.security_events FROM amg_app');
+      await superuser.query(ROLES_SQL);
+    }
+    expect(await settled()).toBeNull();
+  });
+
+  it('cliquet de lecture posé : rendre SELECT à amg_app est refusé au rôle des migrations', async () => {
+    await migrator.query('BEGIN');
+    try {
+      await expect(
+        migrator.query('GRANT SELECT ON public.security_events TO amg_app'),
+      ).rejects.toThrow(/journal de sécurité/);
+    } finally {
+      await migrator.query('ROLLBACK');
     }
   });
 
@@ -207,8 +257,9 @@ describe('cliquet du rôle du journal (migration 20261127120000_journal_role)', 
     // cliquet n'est pas encore posé : security_events_violation() l'admet (état de transition),
     // la vérification finale de roles.sql le refuse. Hors transaction : roles.sql a ses propres
     // BEGIN … COMMIT ; l'état est restauré dans `finally`.
+    await superuser.query('DELETE FROM amg_guard.journal_reader_split');
     await superuser.query('DELETE FROM amg_guard.journal_writer_split');
-    await superuser.query('GRANT INSERT ON public.security_events TO amg_app');
+    await superuser.query('GRANT SELECT, INSERT ON public.security_events TO amg_app');
     try {
       const { rows } = await superuser.query<{ violation: string | null }>(
         'SELECT amg_guard.security_events_violation() AS violation',
@@ -223,7 +274,7 @@ describe('cliquet du rôle du journal (migration 20261127120000_journal_role)', 
       const marker = await superuser.query('SELECT 1 FROM amg_guard.journal_writer_split');
       expect(marker.rows).toEqual([]);
     } finally {
-      await superuser.query('REVOKE INSERT ON public.security_events FROM amg_app');
+      await superuser.query('REVOKE SELECT, INSERT ON public.security_events FROM amg_app');
       await superuser.query(ROLES_SQL);
     }
     expect(await settled()).toBeNull();
@@ -231,6 +282,10 @@ describe('cliquet du rôle du journal (migration 20261127120000_journal_role)', 
       'SELECT split FROM amg_guard.journal_writer_split',
     );
     expect(marker.rows).toEqual([{ split: true }]);
+    const readerMarker = await superuser.query<{ split: boolean }>(
+      'SELECT split FROM amg_guard.journal_reader_split',
+    );
+    expect(readerMarker.rows).toEqual([{ split: true }]);
   });
 
   it('le contrôle stabilisé n’est exécutable par aucun rôle de l’application', async () => {

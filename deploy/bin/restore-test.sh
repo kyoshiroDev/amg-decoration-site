@@ -53,6 +53,8 @@ JOURNAL_MIGRATION=20261126120000_init
 # Migration qui fait d'amg_journal le seul écrivain du journal (CRM 3, lot 3) : si la sauvegarde
 # l'a appliquée, amg_app ne doit plus avoir INSERT sur le journal, et amg_journal doit l'avoir.
 JOURNAL_ROLE_MIGRATION=20261127120000_journal_role
+# Retrait de toute lecture du journal à amg_app (ADR-0024, lot 4) : trois états de ses droits.
+JOURNAL_READ_REVOKE_MIGRATION=20261128130000_journal_app_read_revoke
 RUN_ID=amg-restore-test-$(date +%Y%m%d-%H%M%S)
 PG_CONTAINER=$RUN_ID-pg
 FILES_VOLUME=$RUN_ID-files
@@ -242,9 +244,11 @@ if [ "$(migrator_q "select pg_catalog.to_regclass('public._prisma_migrations') i
   }
   journal_expected=$(migrator_q "select exists (select from public._prisma_migrations m where m.migration_name OPERATOR(pg_catalog.=) '$JOURNAL_MIGRATION' and m.finished_at is not null)")
   journal_role_expected=$(migrator_q "select exists (select from public._prisma_migrations m where m.migration_name OPERATOR(pg_catalog.=) '$JOURNAL_ROLE_MIGRATION' and m.finished_at is not null)")
+  journal_read_revoked=$(migrator_q "select exists (select from public._prisma_migrations m where m.migration_name OPERATOR(pg_catalog.=) '$JOURNAL_READ_REVOKE_MIGRATION' and m.finished_at is not null)")
 else
   journal_expected=f
   journal_role_expected=f
+  journal_read_revoked=f
 fi
 if [ "$tables" -gt 0 ]; then
   migrator_q 'analyze' >/dev/null
@@ -291,12 +295,23 @@ if [ "$journal_role_expected" = t ]; then
     log "écrivain du journal faux après $JOURNAL_ROLE_MIGRATION (INSERT amg_app, amg_journal : $writers ; attendu f t)"
     false
   }
-  log "journal : amg_journal seul écrivain, amg_app en lecture seule"
+  log "journal : amg_journal seul écrivain"
 fi
 if [ "$(admin_q "$NEW_DB" "select pg_catalog.to_regclass('public.security_events') is not null")" = t ]; then
-  # Empreinte du journal sous amg_app (jamais sous amg) : à comparer, lors d'un incident, à celle de
-  # la base d'origine (EXPLOITATION.md §11).
-  log "empreinte du journal (amg_app) : $(as_role amg_app "$NEW_DB" -c "select pg_catalog.concat(pg_catalog.count(*), ' ', (pg_catalog.array_agg(e.id order by e.id desc))[1], ' ', pg_catalog.md5(pg_catalog.string_agg(pg_catalog.format('%s', e), E'\n' order by e.id))) from public.security_events e" </dev/null)"
+  # Droits d'amg_app sur le journal (catalogues, sous amg), trois états selon les migrations
+  # présentes : tout autre état fait échouer le test (amg_app_journal_rights_ok, amg-common.sh).
+  app_journal_rights=$(admin_q "$NEW_DB" "select pg_catalog.array_to_string(array(select p.privilege from pg_catalog.unnest(ARRAY['DELETE','INSERT','MAINTAIN','REFERENCES','SELECT','TRIGGER','TRUNCATE','UPDATE']) as p(privilege) where pg_catalog.has_table_privilege('amg_app', 'public.security_events', p.privilege) order by p.privilege), ',')")
+  rights_problem=$(amg_app_journal_rights_ok "$journal_role_expected" "$journal_read_revoked" "$app_journal_rights") || {
+    log "droits d'amg_app sur le journal : « $app_journal_rights », $rights_problem"
+    false
+  }
+  log "journal : droits d'amg_app conformes (« $app_journal_rights »)"
+  # Empreinte du journal, jamais sous amg : sous amg_journal dès que la sauvegarde a appliqué le
+  # rôle du journal (il n'a que SELECT et INSERT sur le journal), sous amg_app pour une sauvegarde
+  # plus ancienne. À comparer, lors d'un incident, à celle de la base d'origine (EXPLOITATION.md §11).
+  fingerprint_role=amg_app
+  [ "$journal_role_expected" = t ] && fingerprint_role=amg_journal
+  log "empreinte du journal ($fingerprint_role) : $(as_role "$fingerprint_role" "$NEW_DB" -c "select pg_catalog.concat(pg_catalog.count(*), ' ', (pg_catalog.array_agg(e.id order by e.id desc))[1], ' ', pg_catalog.md5(pg_catalog.string_agg(pg_catalog.format('%s', e), E'\n' order by e.id))) from public.security_events e" </dev/null)"
 fi
 
 log "bascule par renommage (comme en production)"

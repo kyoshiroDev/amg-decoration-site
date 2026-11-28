@@ -52,9 +52,14 @@ async function insertEvent(client: pg.Client, occurredAt?: string): Promise<stri
 }
 
 describe('rôle de l’API', () => {
-  it('lit le journal mais n’y écrit plus (rôle du journal seul écrivain)', async () => {
+  it('ne lit ni n’écrit le journal (lot 4 : pool du journal seul)', async () => {
     await inRolledBackTransaction(app, async () => {
-      await app.query('SELECT count(*) FROM public.security_events');
+      await expectSqlError(
+        app,
+        'SELECT count(*) FROM public.security_events',
+        [],
+        SQLSTATE.insufficientPrivilege,
+      );
       await expectSqlError(
         app,
         `INSERT INTO public.security_events (type) VALUES ('LOGIN_FAILED')`,
@@ -284,7 +289,10 @@ describe('propriétaire des tables : protection du déclencheur (déclencheur d�
       'retirer tous les droits au rôle du journal',
       'REVOKE ALL ON public.security_events FROM amg_journal',
     ],
-    ['retirer la lecture au rôle de l’API', 'REVOKE ALL ON public.security_events FROM amg_app'],
+    [
+      'rendre la lecture au rôle de l’API (cliquet de lecture)',
+      'GRANT SELECT ON public.security_events TO amg_app',
+    ],
     [
       'rendre l’INSERT au rôle de l’API (cliquet)',
       'GRANT INSERT ON public.security_events TO amg_app',
@@ -446,8 +454,7 @@ describe('propriétaire des tables : protection du déclencheur (déclencheur d�
     ],
     [
       'réaccorder les mêmes droits',
-      `GRANT SELECT ON public.security_events TO amg_app;
-       GRANT SELECT, INSERT ON public.security_events TO amg_journal`,
+      'GRANT SELECT, INSERT ON public.security_events TO amg_journal',
     ],
     ['créer une autre table', 'CREATE TABLE public.probe_table (id int)'],
     ['reconstruire un index du journal', 'REINDEX INDEX public.security_events_pkey'],
@@ -552,19 +559,52 @@ describe('vérification de l’état du journal (rejeu de roles.sql)', () => {
       'SELECT sealed FROM amg_guard.journal_sealed',
     );
     expect(rows).toEqual([{ sealed: true }]);
-    // Cliquet posé par le rejeu de roles.sql qui a suivi la migration du rôle du journal.
+    // Cliquets posés par le rejeu de roles.sql qui a suivi la migration du rôle du journal (lot 3)
+    // et celle du retrait de la lecture (lot 4).
     const split = await superuser.query<{ split: boolean }>(
       'SELECT split FROM amg_guard.journal_writer_split',
     );
     expect(split.rows).toEqual([{ split: true }]);
+    const readerSplit = await superuser.query<{ split: boolean }>(
+      'SELECT split FROM amg_guard.journal_reader_split',
+    );
+    expect(readerSplit.rows).toEqual([{ split: true }]);
+  });
+
+  it('cliquet de lecture : SELECT d’amg_app admis avant le marqueur, refusé après', async () => {
+    await inRolledBackTransaction(superuser, async () => {
+      // État final du lot 4 : amg_app sans droit, marqueur posé.
+      expect(await violation(superuser)).toBeNull();
+      await superuser.query('GRANT SELECT ON public.security_events TO amg_app');
+      expect(await violation(superuser)).toBe('droits modifiés');
+      // Avant le marqueur (base encore au lot 3) : SELECT seul ou aucun droit, tous deux admis.
+      await superuser.query('DELETE FROM amg_guard.journal_reader_split');
+      expect(await violation(superuser)).toBeNull();
+      await superuser.query('REVOKE SELECT ON public.security_events FROM amg_app');
+      expect(await violation(superuser)).toBeNull();
+      // Mais jamais l'écriture.
+      await superuser.query('GRANT INSERT ON public.security_events TO amg_app');
+      expect(await violation(superuser)).toBe('droits modifiés');
+    });
+  });
+
+  it('cliquet de lecture posé sans celui du rôle du journal : écart', async () => {
+    await inRolledBackTransaction(superuser, async () => {
+      await superuser.query('DELETE FROM amg_guard.journal_writer_split');
+      expect(await violation(superuser)).toBe('droits modifiés');
+    });
   });
 
   it('avant le cliquet : états d’origine et de transition admis, jamais un journal sans écrivain', async () => {
     // Base qui n'a pas encore reçu la migration 20261127120000_journal_role : simulée dans une
     // transaction annulée du superutilisateur (marqueur du cliquet effacé, droits d'origine).
     await inRolledBackTransaction(superuser, async () => {
+      await superuser.query('DELETE FROM amg_guard.journal_reader_split');
       await superuser.query('DELETE FROM amg_guard.journal_writer_split');
-      await superuser.query('GRANT INSERT ON public.security_events TO amg_app');
+      // Base migrée d'une traite (rôle du journal puis retrait de la lecture, même fenêtre) :
+      // amg_app sans droit, amg_journal écrivain.
+      expect(await violation(superuser)).toBeNull();
+      await superuser.query('GRANT SELECT, INSERT ON public.security_events TO amg_app');
       // Transition : deux écrivains.
       expect(await violation(superuser)).toBeNull();
       await superuser.query('REVOKE ALL ON public.security_events FROM amg_journal');

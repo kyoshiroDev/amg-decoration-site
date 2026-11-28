@@ -26,7 +26,7 @@ const EXPECTED_APP_PRIVILEGES: Readonly<Record<string, readonly string[]>> = {
   activation_tokens: ['DELETE', 'INSERT', 'SELECT'],
   enrollment_codes: ['DELETE', 'INSERT', 'SELECT'],
   recovery_codes: ['DELETE', 'INSERT', 'SELECT'],
-  security_events: ['SELECT'],
+  security_events: [],
   totp_factors: ['DELETE', 'INSERT', 'SELECT'],
   users: ['DELETE', 'INSERT', 'SELECT'],
 };
@@ -400,21 +400,22 @@ describe('propriété et droits sur les objets', () => {
     ]);
   });
 
-  it.each(['amg_guard.journal_sealed', 'amg_guard.journal_writer_split'])(
-    'le marqueur %s est en lecture seule pour le rôle des migrations',
-    async (marker) => {
-      const { rows } = await migrator.query<Record<string, boolean>>(
-        `SELECT pg_catalog.has_table_privilege('amg_migrator', $1, 'SELECT') AS migrator_select,
+  it.each([
+    'amg_guard.journal_sealed',
+    'amg_guard.journal_writer_split',
+    'amg_guard.journal_reader_split',
+  ])('le marqueur %s est en lecture seule pour le rôle des migrations', async (marker) => {
+    const { rows } = await migrator.query<Record<string, boolean>>(
+      `SELECT pg_catalog.has_table_privilege('amg_migrator', $1, 'SELECT') AS migrator_select,
                 pg_catalog.has_table_privilege('amg_migrator', $1, 'INSERT, UPDATE, DELETE, TRUNCATE') AS migrator_write,
                 pg_catalog.has_table_privilege('amg_app', $1, 'SELECT') AS app_select,
                 pg_catalog.has_table_privilege('amg_journal', $1, 'SELECT') AS journal_select`,
-        [marker],
-      );
-      expect(rows).toEqual([
-        { migrator_select: true, migrator_write: false, app_select: false, journal_select: false },
-      ]);
-    },
-  );
+      [marker],
+    );
+    expect(rows).toEqual([
+      { migrator_select: true, migrator_write: false, app_select: false, journal_select: false },
+    ]);
+  });
 });
 
 describe('le rôle du journal ne fait rien d’autre qu’écrire et lire le journal', () => {
@@ -559,6 +560,10 @@ describe('le rôle de l’API ne fait aucun DDL', () => {
     [
       'écrire dans le journal (réservé au rôle du journal)',
       `INSERT INTO public.security_events (type) VALUES ('LOGIN_FAILED')`,
+    ],
+    [
+      'lire le journal (réservé au rôle du journal, lot 4)',
+      'SELECT id FROM public.security_events',
     ],
   ])('refuse de %s', async (_label, sql) => {
     await inRolledBackTransaction(app, async () => {
