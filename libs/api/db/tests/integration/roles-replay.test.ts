@@ -297,3 +297,101 @@ describe('cliquets du rôle du journal (20261127120000_journal_role) et de la le
     expect(rows).toEqual([{ can: false }, { can: false }, { can: false }]);
   });
 });
+
+describe('valeurs ajoutées de security_event_type (cliquet, ADR-0024)', () => {
+  let superuser: pg.Client;
+
+  beforeAll(async () => {
+    superuser = await connectAs(SUPERUSER_ROLE);
+  });
+
+  afterAll(async () => {
+    await superuser.end();
+  });
+
+  async function violation(): Promise<string | null> {
+    const { rows } = await superuser.query<{ violation: string | null }>(
+      'SELECT amg_guard.security_events_violation() AS violation',
+    );
+    return rows[0]?.violation ?? null;
+  }
+
+  it('ajout final admis : base migrée conforme, valeur consignée par le rejeu', async () => {
+    expect(await violation()).toBeNull();
+    const { rows } = await superuser.query<{ label: string }>(
+      'SELECT s.label FROM amg_guard.journal_labels_seen s ORDER BY 1',
+    );
+    expect(rows).toEqual([{ label: 'ACTIVATION_LINK_REVOKED' }]);
+    const order = await superuser.query<{ last: string }>(
+      `SELECT e.enumlabel::text AS last FROM pg_catalog.pg_enum e
+        WHERE e.enumtypid OPERATOR(pg_catalog.=) 'public.security_event_type'::pg_catalog.regtype
+        ORDER BY e.enumsortorder DESC LIMIT 1`,
+    );
+    expect(order.rows).toEqual([{ last: 'ACTIVATION_LINK_REVOKED' }]);
+  });
+
+  it('avant la migration (valeur absente, jamais consignée) : admis ; consignée : écart', async () => {
+    // Absence simulée par un renommage dans une transaction annulée du superutilisateur.
+    await superuser.query('BEGIN');
+    try {
+      await superuser.query(
+        `ALTER TYPE public.security_event_type RENAME VALUE 'ACTIVATION_LINK_REVOKED' TO 'PROBE_RENAMED'`,
+      );
+      expect(await violation()).toBe('valeur ajoutée de security_event_type renommée ou supprimée');
+      await superuser.query('DELETE FROM amg_guard.journal_labels_seen');
+      expect(await violation()).toBeNull();
+    } finally {
+      await superuser.query('ROLLBACK');
+    }
+  });
+
+  it('valeur ajoutée placée avant une valeur initiale : écart', async () => {
+    await superuser.query('BEGIN');
+    try {
+      await superuser.query(
+        `UPDATE pg_catalog.pg_enum SET enumsortorder = -1
+          WHERE enumtypid OPERATOR(pg_catalog.=) 'public.security_event_type'::pg_catalog.regtype
+            AND enumlabel OPERATOR(pg_catalog.=) 'ACTIVATION_LINK_REVOKED'`,
+      );
+      expect(await violation()).toBe(
+        'valeur ajoutée de security_event_type placée avant une valeur initiale',
+      );
+    } finally {
+      await superuser.query('ROLLBACK');
+    }
+  });
+
+  it('un ADD VALUE en fin d’énumération passe le déclencheur sous le rôle des migrations', async () => {
+    await migrator.query('BEGIN');
+    try {
+      await migrator.query(`ALTER TYPE public.security_event_type ADD VALUE 'PROBE_LATE_VALUE'`);
+    } finally {
+      await migrator.query('ROLLBACK');
+    }
+  });
+
+  it('renommer la valeur ajoutée est refusé au rôle des migrations', async () => {
+    await migrator.query('BEGIN');
+    try {
+      await expect(
+        migrator.query(
+          `ALTER TYPE public.security_event_type RENAME VALUE 'ACTIVATION_LINK_REVOKED' TO 'PROBE_RENAMED'`,
+        ),
+      ).rejects.toThrow(/journal de sécurité/);
+    } finally {
+      await migrator.query('ROLLBACK');
+    }
+  });
+
+  it('la liste et le marqueur sont en lecture seule pour le rôle des migrations', async () => {
+    const { rows } = await superuser.query<Record<string, boolean>>(
+      `SELECT pg_catalog.has_function_privilege('amg_migrator', 'amg_guard.journal_added_labels()', 'EXECUTE') AS migrator_execute,
+              pg_catalog.has_function_privilege('amg_app', 'amg_guard.journal_added_labels()', 'EXECUTE') AS app_execute,
+              pg_catalog.has_table_privilege('amg_migrator', 'amg_guard.journal_labels_seen', 'SELECT') AS migrator_select,
+              pg_catalog.has_table_privilege('amg_migrator', 'amg_guard.journal_labels_seen', 'INSERT, UPDATE, DELETE, TRUNCATE') AS migrator_write`,
+    );
+    expect(rows).toEqual([
+      { migrator_execute: true, app_execute: false, migrator_select: true, migrator_write: false },
+    ]);
+  });
+});

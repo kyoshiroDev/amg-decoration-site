@@ -211,7 +211,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE amg_migrator REVOKE EXECUTE ON FUNCTIONS FROM 
 --       type : la colonne `type` est toujours de type public.security_event_type, dont les valeurs
 --         de la migration initiale restent présentes, sous leur nom et dans leur ordre
 --         (ALTER TYPE … ADD VALUE reste permis ; RENAME VALUE, qui permettrait d'échanger deux
---         valeurs et donc de réécrire l'historique, est refusé dès le premier renommage) ;
+--         valeurs et donc de réécrire l'historique, est refusé dès le premier renommage) ; valeurs
+--         ajoutées par les migrations suivantes (`amg_guard.journal_added_labels()`, lot 4) : à
+--         cliquet, une valeur absente est admise tant qu'aucun rejeu ne l'a consignée
+--         (`amg_guard.journal_labels_seen`) ; ensuite, son absence (renommage) est un écart ; toujours
+--         placée après les valeurs initiales ;
 --       conversions et résolution de noms : aucune conversion (CREATE CAST), aucun opérateur,
 --         aucune fonction, aucun domaine, intervalle, classe d'opérateurs ni transformation qui
 --         prenne ou rende un « type du journal » (security_event_type, le type ligne de la table,
@@ -242,7 +246,8 @@ ALTER DEFAULT PRIVILEGES FOR ROLE amg_migrator REVOKE EXECUTE ON FUNCTIONS FROM 
 -- désactive les déclencheurs d'événement de ddl_command_end et sql_drop (celui de CONCURRENTLY
 -- reste actif), puis rejoue ce fichier, qui les réactive et vérifie l'état final, présence du
 -- journal comprise (docs/EXPLOITATION.md §11). Même chose pour une restauration
--- (droits restaurés après les déclencheurs). Nouvelles valeurs d'énumération : rien à changer ici.
+-- (droits restaurés après les déclencheurs). Nouvelle valeur d'énumération : l'ajouter à la fin
+-- (ni BEFORE ni AFTER), et à amg_guard.journal_added_labels() dans le même commit (cliquet).
 -- ---------------------------------------------------------------------------------------------
 
 CREATE SCHEMA IF NOT EXISTS amg_guard;
@@ -298,6 +303,23 @@ CREATE TABLE IF NOT EXISTS amg_guard.journal_reader_split (
   split boolean PRIMARY KEY DEFAULT true CHECK (split)
 );
 REVOKE ALL ON TABLE amg_guard.journal_reader_split FROM PUBLIC;
+
+-- Valeurs de security_event_type ajoutées après la migration initiale, chacune par sa migration (à
+-- la fin de l'énumération). Une seule liste, lue par le contrôle et par la vérification finale.
+CREATE OR REPLACE FUNCTION amg_guard.journal_added_labels() RETURNS text[]
+  LANGUAGE sql IMMUTABLE
+  SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT ARRAY['ACTIVATION_LINK_REVOKED']::text[]
+$$;
+
+-- Cliquet des valeurs ajoutées (lot 4) : une ligne par valeur de journal_added_labels() vue présente
+-- par la vérification finale. Ensuite, son absence (renommage) est un écart. Écrit par le
+-- superutilisateur seulement ; lu par le contrôle.
+CREATE TABLE IF NOT EXISTS amg_guard.journal_labels_seen (
+  label text PRIMARY KEY
+);
+REVOKE ALL ON TABLE amg_guard.journal_labels_seen FROM PUBLIC;
 
 -- Tables « scellées » : porteuses du déclencheur de ligne du journal (par son nom ou sa fonction).
 CREATE OR REPLACE FUNCTION amg_guard.sealed_journals() RETURNS SETOF oid
@@ -357,6 +379,9 @@ DECLARE
   journal oid;
   label text;
   matched integer;
+  added_label text;
+  added_order real;
+  last_base_order real;
 BEGIN
   IF append_only IS NULL
      OR NOT EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
@@ -590,6 +615,22 @@ BEGIN
     IF matched <= cardinality(base_labels) THEN
       RETURN 'valeurs de security_event_type renommées ou réordonnées';
     END IF;
+    -- Valeurs ajoutées (cliquet) : après toutes les valeurs initiales ; absentes seulement tant
+    -- qu'aucun rejeu ne les a consignées.
+    SELECT max(e.enumsortorder) INTO last_base_order FROM pg_catalog.pg_enum e
+     WHERE e.enumtypid = event_type AND e.enumlabel::text = ANY (base_labels);
+    FOREACH added_label IN ARRAY amg_guard.journal_added_labels() LOOP
+      added_order := NULL;
+      SELECT e.enumsortorder INTO added_order FROM pg_catalog.pg_enum e
+       WHERE e.enumtypid = event_type AND e.enumlabel::text = added_label;
+      IF added_order IS NULL THEN
+        IF EXISTS (SELECT FROM amg_guard.journal_labels_seen s WHERE s.label = added_label) THEN
+          RETURN 'valeur ajoutée de security_event_type renommée ou supprimée';
+        END IF;
+      ELSIF added_order < last_base_order THEN
+        RETURN 'valeur ajoutée de security_event_type placée avant une valeur initiale';
+      END IF;
+    END LOOP;
   END LOOP;
   RETURN NULL;
 END;
@@ -713,16 +754,19 @@ $$;
 -- déclencheur ne s'appelle pas hors d'un déclencheur).
 REVOKE ALL ON FUNCTION amg_guard.security_events_append_only() FROM PUBLIC;
 REVOKE ALL ON FUNCTION amg_guard.sealed_journals() FROM PUBLIC;
+REVOKE ALL ON FUNCTION amg_guard.journal_added_labels() FROM PUBLIC;
 REVOKE ALL ON FUNCTION amg_guard.security_events_violation() FROM PUBLIC;
 REVOKE ALL ON FUNCTION amg_guard.protect_security_events() FROM PUBLIC;
 -- Contrôle hors fenêtre : superutilisateur seulement (fin de ce fichier, deploy.sh, watch.sh).
 REVOKE ALL ON FUNCTION amg_guard.security_events_settled_violation() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION amg_guard.security_events_append_only() TO amg_migrator;
 GRANT EXECUTE ON FUNCTION amg_guard.sealed_journals() TO amg_migrator;
+GRANT EXECUTE ON FUNCTION amg_guard.journal_added_labels() TO amg_migrator;
 GRANT EXECUTE ON FUNCTION amg_guard.security_events_violation() TO amg_migrator;
 GRANT SELECT ON TABLE amg_guard.journal_sealed TO amg_migrator;
 GRANT SELECT ON TABLE amg_guard.journal_writer_split TO amg_migrator;
 GRANT SELECT ON TABLE amg_guard.journal_reader_split TO amg_migrator;
+GRANT SELECT ON TABLE amg_guard.journal_labels_seen TO amg_migrator;
 
 -- Créés s'ils manquent, recréés si leur définition (événement, étiquettes, fonction) diffère, dans
 -- cette transaction (sans fenêtre où la protection disparaît au rejeu), puis réactivés (fin d'une
@@ -792,6 +836,12 @@ BEGIN
   END IF;
   IF sealed THEN
     INSERT INTO amg_guard.journal_sealed DEFAULT VALUES ON CONFLICT DO NOTHING;
+    -- Valeurs ajoutées présentes (lot 4) : consignées, leur absence devient un écart.
+    INSERT INTO amg_guard.journal_labels_seen (label)
+      SELECT e.enumlabel::text FROM pg_catalog.pg_enum e
+       WHERE e.enumtypid OPERATOR(pg_catalog.=) pg_catalog.to_regtype('public.security_event_type')
+         AND e.enumlabel::text OPERATOR(pg_catalog.=) ANY (amg_guard.journal_added_labels())
+      ON CONFLICT DO NOTHING;
     IF pg_catalog.has_table_privilege('amg_journal', journal, 'INSERT')
        AND NOT pg_catalog.has_table_privilege('amg_app', journal, 'INSERT') THEN
       INSERT INTO amg_guard.journal_writer_split DEFAULT VALUES ON CONFLICT DO NOTHING;

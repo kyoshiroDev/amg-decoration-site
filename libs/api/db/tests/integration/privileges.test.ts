@@ -404,6 +404,7 @@ describe('propriété et droits sur les objets', () => {
     'amg_guard.journal_sealed',
     'amg_guard.journal_writer_split',
     'amg_guard.journal_reader_split',
+    'amg_guard.journal_labels_seen',
   ])('le marqueur %s est en lecture seule pour le rôle des migrations', async (marker) => {
     const { rows } = await migrator.query<Record<string, boolean>>(
       `SELECT pg_catalog.has_table_privilege('amg_migrator', $1, 'SELECT') AS migrator_select,

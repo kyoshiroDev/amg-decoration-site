@@ -40,6 +40,17 @@ describe('securityEventSchema', () => {
       ...base,
       details: { audience: 'CLIENT', failed: ['token', 'origin'] },
     },
+    {
+      type: 'ACTIVATION_LINK_REVOKED',
+      ...base,
+      actorId: null,
+      details: { audience: 'ADMIN', purpose: 'INVITATION', by: 'revoke-links' },
+    },
+    {
+      type: 'ACTIVATION_LINK_REVOKED',
+      ...base,
+      details: { audience: 'CLIENT', purpose: 'MFA_RESET', by: 'enrollment-attempts' },
+    },
   ])('accepte un événement $type conforme', (event) => {
     expect(securityEventSchema.safeParse(event).success).toBe(true);
   });
@@ -76,6 +87,30 @@ describe('securityEventSchema', () => {
       { type: 'LOGOUT', ...base, ip: '999.0.0.1', details: { audience: 'ADMIN' } },
     ],
     [
+      'une révocation de lien d’un usage inconnu',
+      {
+        type: 'ACTIVATION_LINK_REVOKED',
+        ...base,
+        details: { audience: 'ADMIN', purpose: 'LOGIN', by: 'revoke-links' },
+      },
+    ],
+    [
+      'une révocation de lien d’un auteur inconnu',
+      {
+        type: 'ACTIVATION_LINK_REVOKED',
+        ...base,
+        details: { audience: 'ADMIN', purpose: 'INVITATION', by: 'api' },
+      },
+    ],
+    [
+      'une révocation de lien qui cite le jeton',
+      {
+        type: 'ACTIVATION_LINK_REVOKED',
+        ...base,
+        details: { audience: 'ADMIN', purpose: 'INVITATION', by: 'revoke-links', token: 'x' },
+      },
+    ],
+    [
       'un appareil trop long',
       { type: 'LOGOUT', ...base, device: 'x'.repeat(65), details: { audience: 'ADMIN' } },
     ],
@@ -93,6 +128,7 @@ describe('securityEventSchema', () => {
       'SESSION_REVOKED',
       'ACCESS_DENIED',
       'CSRF_REJECTED',
+      'ACTIVATION_LINK_REVOKED',
     ]);
   });
 });

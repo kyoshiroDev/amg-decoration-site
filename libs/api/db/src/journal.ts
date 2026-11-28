@@ -16,6 +16,14 @@ export const journalAudienceSchema = z.enum(['ADMIN', 'CLIENT']);
 /** Identifiant public d'une session : 128 bits en base64url (jamais le jeton ni son empreinte). */
 export const journalSessionIdSchema = z.string().regex(/^[A-Za-z0-9_-]{22}$/);
 
+/** Usage d'un lien d'activation (énumération `activation_purpose`). */
+export const journalActivationPurposeSchema = z.enum([
+  'INVITATION',
+  'INVITATION_RESEND',
+  'PASSWORD_RESET',
+  'MFA_RESET',
+]);
+
 /** Contrôles CSRF manquants (ADR-0023, « Exposition HTTP »). */
 export const CSRF_CHECKS = ['token', 'fetch-site', 'origin'] as const;
 
@@ -64,6 +72,16 @@ export const securityEventSchema = z.discriminatedUnion('type', [
     details: z.strictObject({
       audience: journalAudienceSchema,
       failed: z.array(z.enum(CSRF_CHECKS)).min(1).max(CSRF_CHECKS.length),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal('ACTIVATION_LINK_REVOKED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      purpose: journalActivationPurposeSchema,
+      /** Commande serveur qui révoque, ou 5 codes d'enrôlement faux à l'activation (ADR-0024). */
+      by: z.enum(['revoke-links', 'create-admin', 'reset-mfa', 'enrollment-attempts']),
     }),
   }),
 ]);

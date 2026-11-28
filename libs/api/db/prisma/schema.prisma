@@ -180,6 +180,8 @@ enum SecurityEventType {
   CSRF_REJECTED
   RATE_LIMITED
   NEW_DEVICE_ALERT
+  /// Ajoutée au lot 4 (ADR-0024), à la fin : l'ordre des valeurs initiales est contrôlé (roles.sql).
+  ACTIVATION_LINK_REVOKED
 
   @@map("security_event_type")
 }
