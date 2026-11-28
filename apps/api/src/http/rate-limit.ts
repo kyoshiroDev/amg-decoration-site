@@ -4,11 +4,9 @@
 // et une route inconnue). Aucun en-tête `X-RateLimit-*` ; 429 générique avec `Retry-After`.
 // Compteur indisponible (Redis en panne) : 503, jamais de passage sans limite.
 //
-// Aides du lot 4 (routes d'authentification) : `createKeyedLimiter` et `rateLimitKeys` (IP et compte
-// visé, compte seul, IP seule ; l'email normalisé n'apparaît que haché dans Redis).
-import { createHash } from 'node:crypto';
+// Aide du lot 4 (routes d'authentification) : `createKeyedLimiter`. L'email n'apparaît dans une clé
+// Redis que sous son empreinte HMAC (`AuthKeys.accountHash`, ADR-0024 section 4).
 import rateLimit, { normalizeIP } from '@fastify/rate-limit';
-import { emailSchema } from '@amg/shared-schemas';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Redis } from 'ioredis';
 import { clientIp } from './client-info.js';
@@ -83,24 +81,6 @@ export async function registerRateLimit(
     if (!result.isAllowed && result.isExceeded) return sendLimited(reply, result.ttlInSeconds);
     return undefined;
   });
-}
-
-/** Clés des limiteurs du lot 4 : l'email (normalisé) n'apparaît que haché. */
-export const rateLimitKeys = Object.freeze({
-  /** IP et compte visé. */
-  ipAndAccount: (request: FastifyRequest, email: string): string =>
-    `ip-account:${ipKey(request)}:${accountHash(email)}`,
-  /** Compte visé seul (attaque répartie sur plusieurs IP). */
-  account: (email: string): string => `account:${accountHash(email)}`,
-  /** IP seule (une IP qui vise de nombreux comptes). */
-  ip: (request: FastifyRequest): string => `ip:${ipKey(request)}`,
-});
-
-/** Empreinte SHA-256 de l'email normalisé (minuscules, espaces retirés), ou d'une valeur invalide. */
-export function accountHash(email: string): string {
-  const parsed = emailSchema.safeParse(email);
-  const normalized = parsed.success ? parsed.data : email.trim().toLowerCase();
-  return createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
 export interface KeyedLimiterSpec {

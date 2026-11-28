@@ -40,12 +40,18 @@ function omit(source: EnvSource, name: string): EnvSource {
   return Object.fromEntries(Object.entries(source).filter(([key]) => key !== name));
 }
 
-/** Les trois secrets de l'API, par fichier. */
+/** Les secrets de l'API, par fichier. */
 const SECRET_FILES: EnvSource = {
   DB_PASSWORD_FILE: '/run/secrets/pg_app_password',
   DB_JOURNAL_PASSWORD_FILE: '/run/secrets/pg_journal_password',
   REDIS_PASSWORD_FILE: '/run/secrets/redis_password',
+  TOTP_KEYS_FILE: '/run/secrets/totp_keys',
+  RECOVERY_PEPPER_FILE: '/run/secrets/recovery_pepper',
 };
+
+/** Clés de test au format du serveur (octets répétés, publiques). */
+const TOTP_KEY = 'ERERERERERERERERERERERERERERERERERERERERERE';
+const PEPPER_KEY = 'MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM';
 
 /** Variables non secrètes seules (les secrets de l'API sont éprouvés plus bas). */
 const NO_SECRETS = [] as const;
@@ -373,11 +379,13 @@ describe('loadEnv : base de données', () => {
     ]);
   });
 
-  /** Fichiers secrets valides des trois secrets de l'API. */
+  /** Fichiers secrets valides des secrets de l'API. */
   const files = fakeFiles({
     '/run/secrets/pg_app_password': `${DB_PASSWORD}\n`,
     '/run/secrets/pg_journal_password': `${DB_PASSWORD}-journal\n`,
     '/run/secrets/redis_password': `${DB_PASSWORD}-redis\n`,
+    '/run/secrets/totp_keys': `1:${TOTP_KEY}\n`,
+    '/run/secrets/recovery_pepper': `${PEPPER_KEY}\n`,
   });
 
   it('lit les secrets de l’API depuis leurs fichiers', () => {
@@ -387,9 +395,42 @@ describe('loadEnv : base de données', () => {
       `${DB_PASSWORD}-journal`,
     );
     expect(result.ok && result.config.secrets.REDIS_PASSWORD.reveal()).toBe(`${DB_PASSWORD}-redis`);
+    expect(result.ok && result.config.secrets.TOTP_KEYS.reveal()).toBe(`1:${TOTP_KEY}`);
+    expect(result.ok && result.config.secrets.RECOVERY_PEPPER.reveal()).toBe(PEPPER_KEY);
   });
 
-  it.each(['DB_PASSWORD', 'DB_JOURNAL_PASSWORD', 'REDIS_PASSWORD'])(
+  it.each([
+    ['une version nulle', `0:${TOTP_KEY}`, 'format attendu'],
+    ['une version en double', `1:${TOTP_KEY},1:${TOTP_KEY}`, 'version de clé en double'],
+    ['une clé avec remplissage', `1:${TOTP_KEY.slice(1)}=`, 'clé de 32 octets'],
+    ['un séparateur final', `1:${TOTP_KEY},`, 'format attendu'],
+  ])('refuse TOTP_KEYS avec %s, sans citer la clé', (_label, content, reason) => {
+    const errors = errorsOf(
+      loadEnv(
+        { ...BASE, ...SECRET_FILES },
+        (path) => (path === '/run/secrets/totp_keys' ? content : files(path)),
+        API_SECRETS,
+      ),
+    );
+    expect(errors).toEqual([expect.stringContaining(`TOTP_KEYS : ${reason}`)]);
+    expect(errors.join(' ')).not.toContain(TOTP_KEY.slice(0, 20));
+  });
+
+  it('refuse un RECOVERY_PEPPER qui n’est pas une clé base64url de 32 octets, sans la citer', () => {
+    const bad = `${PEPPER_KEY.slice(0, 42)}+`;
+    const errors = errorsOf(
+      loadEnv(
+        { ...BASE, ...SECRET_FILES },
+        (path) => (path === '/run/secrets/recovery_pepper' ? bad : files(path)),
+        API_SECRETS,
+      ),
+    );
+    expect(errors).toEqual([
+      'RECOVERY_PEPPER : clé de 32 octets en base64url sans remplissage attendue',
+    ]);
+  });
+
+  it.each(['DB_PASSWORD', 'DB_JOURNAL_PASSWORD', 'REDIS_PASSWORD', 'TOTP_KEYS', 'RECOVERY_PEPPER'])(
     'refuse %s dans l’environnement en production',
     (name) => {
       const others = omit(SECRET_FILES, `${name}_FILE`);

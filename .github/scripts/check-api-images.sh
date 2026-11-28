@@ -94,9 +94,12 @@ printf '%s' dev-only-amg-app-password-not-secret >"$WORK/pg_app_password"
 printf '%s' dev-only-amg-journal-password-public >"$WORK/pg_journal_password"
 # Utilisateur ACL Redis de l'API (mot de passe public de ce service jetable), environnement staging.
 printf '%s' ci-only-redis-password-public-0123456789 >"$WORK/redis_password"
+# Clés de l'authentification (lot 4) : valeurs PUBLIQUES de ce service jetable, au format du serveur.
+printf '%s' 1:REREREREREREREREREREREREREREREREREREREREREQ >"$WORK/totp_keys"
+printf '%s' VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU >"$WORK/recovery_pepper"
 .github/scripts/redis-acl-ci.sh "$REDIS_CONTAINER" staging amg_api "$(cat "$WORK/redis_password")"
 # Comme sur le serveur : propriétaire le compte courant, groupe 65532 (utilisateur des images), 640.
-SECRETS=("$WORK/pg_migrator_password" "$WORK/pg_app_password" "$WORK/pg_journal_password" "$WORK/redis_password")
+SECRETS=("$WORK/pg_migrator_password" "$WORK/pg_app_password" "$WORK/pg_journal_password" "$WORK/redis_password" "$WORK/totp_keys" "$WORK/recovery_pepper")
 sudo chown "$(id -u):65532" "${SECRETS[@]}"
 chmod 640 "${SECRETS[@]}"
 migrate() {
@@ -145,8 +148,10 @@ if timeout 60 docker run --rm --network host --read-only --tmpfs /tmp:size=8m,mo
   -e TRUSTED_PROXY=127.0.0.1 \
   -e REDIS_HOST=127.0.0.1 -e REDIS_PORT=6379 -e REDIS_USER=amg_api \
   -e REDIS_PASSWORD_FILE=/run/secrets/redis_password \
+  -e TOTP_KEYS_FILE=/run/secrets/totp_keys -e RECOVERY_PEPPER_FILE=/run/secrets/recovery_pepper \
   -v "$WORK/pg_rogue_password:/run/secrets/pg_rogue_password:ro" \
   -v "$WORK/pg_journal_password:/run/secrets/pg_journal_password:ro" \
+  -v "$WORK/totp_keys:/run/secrets/totp_keys:ro" -v "$WORK/recovery_pepper:/run/secrets/recovery_pepper:ro" \
   -v "$WORK/redis_password:/run/secrets/redis_password:ro" "$API_IMAGE_REF" >"$WORK/refused.log" 2>&1; then
   fail "API : démarrée sous un rôle non conforme"
 else
@@ -172,8 +177,10 @@ docker run -d --name "$API_CONTAINER" --network host --read-only --tmpfs /tmp:si
   -e TRUSTED_PROXY=127.0.0.1 \
   -e REDIS_HOST=127.0.0.1 -e REDIS_PORT=6379 -e REDIS_USER=amg_api \
   -e REDIS_PASSWORD_FILE=/run/secrets/redis_password \
+  -e TOTP_KEYS_FILE=/run/secrets/totp_keys -e RECOVERY_PEPPER_FILE=/run/secrets/recovery_pepper \
   -v "$WORK/pg_app_password:/run/secrets/pg_app_password:ro" \
   -v "$WORK/pg_journal_password:/run/secrets/pg_journal_password:ro" \
+  -v "$WORK/totp_keys:/run/secrets/totp_keys:ro" -v "$WORK/recovery_pepper:/run/secrets/recovery_pepper:ro" \
   -v "$WORK/redis_password:/run/secrets/redis_password:ro" "$API_IMAGE_REF" >/dev/null
 health() { docker inspect -f '{{.State.Health.Status}}' "$API_CONTAINER"; }
 for _ in $(seq 60); do [ "$(health)" = healthy ] && break; sleep 1; done

@@ -18,6 +18,11 @@ export interface SecretSpec {
   readonly name: string;
   readonly minLength: number;
   readonly maxLength: number;
+  /**
+   * Contrôle de format propre au secret (clés versionnées, base64url…) : `null` si conforme, sinon
+   * un motif SANS la valeur ni un extrait (il part dans les erreurs de démarrage).
+   */
+  readonly validate?: (raw: string) => string | null;
 }
 
 export type Secrets<S extends readonly SecretSpec[]> = Readonly<
@@ -79,6 +84,8 @@ function readSecret(
   if (CONTROL_CHARACTER.test(raw)) {
     return { error: `${spec.name} : caractère de contrôle interdit` };
   }
+  const problem = spec.validate?.(raw) ?? null;
+  if (problem !== null) return { error: `${spec.name} : ${problem}` };
   return { value: new SecretValue(raw) };
 }
 

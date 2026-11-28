@@ -102,9 +102,9 @@ model ActivationToken {
   @@map("activation_tokens")
 }
 
-/// Facteur TOTP (un par utilisateur). Secret chiffré AES-256-GCM par l'API (clé `TOTP_KEY_FILE`,
-/// jamais en base) : vecteur d'initialisation de 12 octets, étiquette de 16 octets, version de clé
-/// pour la rotation.
+/// Facteur TOTP (un par utilisateur). Secret chiffré AES-256-GCM par l'API (clés versionnées
+/// `TOTP_KEYS_FILE`, jamais en base ; ADR-0024) : vecteur d'initialisation de 12 octets, étiquette de
+/// 16 octets, version de clé pour la rotation.
 model TotpFactor {
   userId           String    @id @map("user_id") @db.Uuid
   secretCiphertext Bytes     @map("secret_ciphertext") @db.ByteA
