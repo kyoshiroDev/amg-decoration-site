@@ -5,6 +5,66 @@
       "packages": ["effect", "@prisma/config", "prisma"],
       "expires": "2027-01-31",
       "reason": "effect 3.20.0 épinglé exactement par @prisma/config 7.10.1 (override npm sans effet). Chargé seulement par le CLI Prisma pour lire prisma.config.ts (entrée de confiance), jamais par l'API ; prisma est en devDependency de @amg/api-db mais reste installé par --omit=dev (pair optionnel de @prisma/client) : l'image du lot 2 doit l'exclure. À lever à la prochaine version de Prisma (ADR-0023, Conséquences)."
+    },
+    {
+      "advisory": "GHSA-f763-mv98-7rv9",
+      "packages": ["mysql2", "prisma"],
+      "expires": "2027-01-31",
+      "reason": "mysql2 3.24.4 épinglé exactement par prisma 7.10.1, dernière version 7 (correctif : mysql2 3.25.0 ; l'override npm est ignoré ou retire le paquet de l'arbre). Le CLI ne le charge que par import() dans « prisma studio » sur une URL mysql: ; le projet n'a que PostgreSQL et ne lance que generate et migrate. Absent de l'image de l'API. À lever à la prochaine version de Prisma."
+    },
+    {
+      "advisory": "GHSA-42h4-gpjh-8xhf",
+      "packages": ["domutils", "css-select"],
+      "expires": "2027-01-31",
+      "reason": "Atteint seulement par astro > svgo > css-select 6. Astro ne charge svgo que par import() dans svgoOptimizer(), que apps/site n'utilise pas ; construction statique, sans entrée de visiteur, rien dans le site livré. Correctif seulement en version majeure (domutils 4.1.0), refusée par svgo 4.1.0 (dernière). À lever à la prochaine version de svgo."
+    },
+    {
+      "advisory": "GHSA-qx47-vpjg-465w",
+      "packages": ["domutils", "css-select"],
+      "expires": "2027-01-31",
+      "reason": "Atteint seulement par astro > svgo > css-select 6. Astro ne charge svgo que par import() dans svgoOptimizer(), que apps/site n'utilise pas ; construction statique, sans entrée de visiteur, rien dans le site livré. Correctif seulement en version majeure (domutils 4.1.0), refusée par svgo 4.1.0 (dernière). À lever à la prochaine version de svgo."
+    },
+    {
+      "advisory": "GHSA-f3vc-4w2g-4762",
+      "packages": ["domutils", "css-select"],
+      "expires": "2027-01-31",
+      "reason": "Atteint seulement par astro > svgo > css-select 6. Astro ne charge svgo que par import() dans svgoOptimizer(), que apps/site n'utilise pas ; construction statique, sans entrée de visiteur, rien dans le site livré. Correctif seulement en version majeure (domutils 4.1.0), refusée par svgo 4.1.0 (dernière). À lever à la prochaine version de svgo."
+    },
+    {
+      "advisory": "GHSA-5pwf-qwq7-cwxj",
+      "packages": ["domutils", "css-select"],
+      "expires": "2027-01-31",
+      "reason": "Atteint seulement par astro > svgo > css-select 6. Astro ne charge svgo que par import() dans svgoOptimizer(), que apps/site n'utilise pas ; construction statique, sans entrée de visiteur, rien dans le site livré. Correctif seulement en version majeure (domutils 4.1.0), refusée par svgo 4.1.0 (dernière). À lever à la prochaine version de svgo."
+    },
+    {
+      "advisory": "GHSA-pvqx-4ghw-x6gp",
+      "packages": ["domutils", "css-select"],
+      "expires": "2027-01-31",
+      "reason": "Atteint seulement par astro > svgo > css-select 6. Astro ne charge svgo que par import() dans svgoOptimizer(), que apps/site n'utilise pas ; construction statique, sans entrée de visiteur, rien dans le site livré. Correctif seulement en version majeure (domutils 4.1.0), refusée par svgo 4.1.0 (dernière). À lever à la prochaine version de svgo."
+    },
+    {
+      "advisory": "GHSA-67qx-9g9r-35qr",
+      "packages": ["domutils", "css-select"],
+      "expires": "2027-01-31",
+      "reason": "Atteint seulement par astro > svgo > css-select 6. Astro ne charge svgo que par import() dans svgoOptimizer(), que apps/site n'utilise pas ; construction statique, sans entrée de visiteur, rien dans le site livré. Correctif seulement en version majeure (domutils 4.1.0), refusée par svgo 4.1.0 (dernière). À lever à la prochaine version de svgo."
+    },
+    {
+      "advisory": "GHSA-4x64-245j-54h4",
+      "packages": ["css-select"],
+      "expires": "2027-01-31",
+      "reason": "Atteint seulement par astro > svgo > css-select 6. Astro ne charge svgo que par import() dans svgoOptimizer(), que apps/site n'utilise pas ; construction statique, sans entrée de visiteur, rien dans le site livré. Correctif seulement en version majeure (css-what 8.1.0), refusée par svgo 4.1.0 (dernière). À lever à la prochaine version de svgo."
+    },
+    {
+      "advisory": "GHSA-2xp8-p559-r942",
+      "packages": ["css-select"],
+      "expires": "2027-01-31",
+      "reason": "Atteint seulement par astro > svgo > css-select 6. Astro ne charge svgo que par import() dans svgoOptimizer(), que apps/site n'utilise pas ; construction statique, sans entrée de visiteur, rien dans le site livré. Correctif seulement en version majeure (css-what 8.1.0), refusée par svgo 4.1.0 (dernière). À lever à la prochaine version de svgo."
+    },
+    {
+      "advisory": "GHSA-9j36-46c5-8qff",
+      "packages": ["css-select"],
+      "expires": "2027-01-31",
+      "reason": "Atteint seulement par astro > svgo > css-select 6. Astro ne charge svgo que par import() dans svgoOptimizer(), que apps/site n'utilise pas ; construction statique, sans entrée de visiteur, rien dans le site livré. Correctif seulement en version majeure (css-what 8.1.0), refusée par svgo 4.1.0 (dernière). À lever à la prochaine version de svgo."
     }
   ]
 }
