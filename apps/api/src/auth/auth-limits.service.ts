@@ -59,13 +59,21 @@ export class AuthLimits implements OnModuleInit {
     if (net !== null && netKey !== null) await this.#count(request, audience, net, netKey);
   }
 
-  /** Connexion réussie (après le bon mot de passe) : 30 par heure et par compte. */
-  async checkSuccess(request: FastifyRequest, subject: Subject): Promise<void> {
+  /**
+   * Connexion réussie (après le bon mot de passe) : 30 par heure et par compte, comptées à part
+   * depuis un appareil connu (témoin retenu).
+   */
+  async checkSuccess(
+    request: FastifyRequest,
+    subject: Subject,
+    knownDevice: boolean,
+  ): Promise<void> {
     const { audience, userId } = subject;
     const key = `${audience}:${userId}`;
-    const retryAfterMs = await this.#consume(request, 'loginSuccess', key);
+    const limiter = knownDevice ? 'loginSuccessDevice' : 'loginSuccess';
+    const retryAfterMs = await this.#consume(request, limiter, key);
     if (retryAfterMs === null) return;
-    await this.journal.recordOnce(`login-success:${key}`, request, subject, {
+    await this.journal.recordOnce(`${limiter}:${key}`, request, subject, {
       type: 'RATE_LIMITED',
       details: { audience, limiter: 'login-success' },
     });
@@ -75,7 +83,7 @@ export class AuthLimits implements OnModuleInit {
   async #count(
     request: FastifyRequest,
     audience: SessionAudience,
-    name: Exclude<LimiterName, 'loginSuccess'>,
+    name: Exclude<LimiterName, 'loginSuccess' | 'loginSuccessDevice'>,
     key: string,
   ): Promise<void> {
     const retryAfterMs = await this.#consume(request, name, key);

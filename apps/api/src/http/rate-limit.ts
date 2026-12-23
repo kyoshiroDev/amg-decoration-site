@@ -37,6 +37,11 @@ export const AUTH_RATE_LIMITS = Object.freeze({
   activationNet: { name: 'activation-net', max: 40, timeWindowMs: AUTH_WINDOW_MS },
   /** Connexions réussies d'un compte (clé : audience et compte, après le bon mot de passe). */
   loginSuccess: { name: 'login-ok', max: 30, timeWindowMs: 60 * 60_000 },
+  /**
+   * Mêmes connexions depuis un appareil au témoin valide : compteur distinct, sinon qui a le mot de
+   * passe sans le second facteur priverait le titulaire de connexion.
+   */
+  loginSuccessDevice: { name: 'login-ok-dev', max: 30, timeWindowMs: 60 * 60_000 },
 } as const) satisfies Readonly<Record<string, KeyedLimiterSpec>>;
 
 /** Aucun en-tête de compteur, ni avant ni après la limite (sauf `Retry-After` sur le 429). */

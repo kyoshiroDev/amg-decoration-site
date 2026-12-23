@@ -3,14 +3,8 @@
 // mêmes commandes Redis, UNE vérification Argon2id, la même décision d'écriture au journal, la même
 // réponse. L'ordre compte : la génération est lue AVANT la relecture du compte, si bien qu'aucune
 // session issue d'un ancien mot de passe ne survit à son changement (preuve dans l'ADR).
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
-import {
-  PASSWORD_INPUT_MAX_BYTES,
-  normalizePassword,
-  utf8Length,
-  type AuthStepResponse,
-  type LoginRequest,
-} from '@amg/shared-schemas';
+import { Inject, Injectable } from '@nestjs/common';
+import type { AuthStepResponse, LoginRequest } from '@amg/shared-schemas';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { deviceCookie } from '../access/device-cookies.js';
 import { AUTH_KEYS } from '../config/config.module.js';
@@ -25,6 +19,7 @@ import { AuthSessions } from './auth-sessions.service.js';
 import type { AuthKeys } from './keys/auth-keys.js';
 import type { Argon2Queue } from './password/argon2-queue.js';
 import type { PasswordHasher } from './password/password-hasher.js';
+import { assertPasswordInput } from './password/password-input.js';
 import { ARGON2_QUEUE, PASSWORD_HASHER } from './password/password.module.js';
 import { AuthThrottle, type Reservation } from './throttle/auth-throttle.service.js';
 import type { DeviceStore } from './throttle/throttle.types.js';
@@ -79,9 +74,7 @@ export class LoginService {
     audience: SessionAudience,
     { email, password }: LoginRequest,
   ): Promise<AuthStepResponse> {
-    if (utf8Length(normalizePassword(password)) > PASSWORD_INPUT_MAX_BYTES) {
-      throw new BadRequestException();
-    }
+    assertPasswordInput(password);
     await this.limits.check(request, audience, 'login');
     const presented = await this.devices.read(deviceCookie(request, audience), audience);
     const found = await this.accounts.findByEmail(email);
@@ -125,7 +118,7 @@ export class LoginService {
     await this.throttle.succeeded(reservation);
     await this.#rehash(target.id, target.passwordHash, password);
     const subject = { audience, userId: target.id };
-    await this.limits.checkSuccess(request, subject);
+    await this.limits.checkSuccess(request, subject, attempt.knownDevice);
 
     const hasFactor = (await this.accounts.confirmedFactor(target.id)) !== null;
     const withoutFactor = audience === 'ADMIN' ? 'MFA_ENROLL' : 'AUTHENTICATED';

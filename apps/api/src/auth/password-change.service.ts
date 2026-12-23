@@ -12,6 +12,7 @@ import { AuthLimits } from './auth-limits.service.js';
 import type { Argon2Queue, Argon2Slot } from './password/argon2-queue.js';
 import type { PasswordHasher } from './password/password-hasher.js';
 import type { PasswordPolicy } from './password/password-policy.service.js';
+import { assertPasswordInput } from './password/password-input.js';
 import { ARGON2_QUEUE, PASSWORD_HASHER, PASSWORD_POLICY } from './password/password.module.js';
 import { REAUTH_REFUSED_MESSAGE } from './reauth.service.js';
 import { SecretChanges } from './secret-changes.service.js';
@@ -38,6 +39,7 @@ export class PasswordChangeService {
     session: AuthenticatedAccess,
     { currentPassword, newPassword }: PasswordChangeRequest,
   ): Promise<RotatedSessionResponse> {
+    assertPasswordInput(currentPassword);
     const { audience, record } = session;
     const { userId } = record;
     await this.limits.check(request, audience, 'mfa');

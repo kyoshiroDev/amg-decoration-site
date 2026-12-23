@@ -39,7 +39,7 @@ describe('activation', () => {
     expect(types.filter((type) => type === 'ACTIVATION_LINK_CONSUMED')).toHaveLength(1);
   });
 
-  it('activation et désactivation simultanées : aucune session sur un compte désactivé', async () => {
+  it('activation et désactivation simultanées : compte désactivé, aucune session', async () => {
     const { id } = await t.seed('CLIENT', {}, 'INVITED');
     const token = await t.issueLink(id, 'INVITATION');
     const browser = await visitor('CLIENT');
@@ -51,7 +51,8 @@ describe('activation', () => {
     };
     await Promise.all([browser.post(PATH, { token, password: PASSWORD }), disable()]);
     const { status } = await t.accounts.prisma.user.findUniqueOrThrow({ where: { id } });
-    if (status === 'DISABLED') expect(await t.sessions.list(id, 'CLIENT')).toHaveLength(0);
+    expect(status).toBe('DISABLED');
+    expect(await t.sessions.list(id, 'CLIENT')).toHaveLength(0);
   });
 
   it('admin : code faux, lien intact ; au 5e, lien révoqué ; jamais admis sur `espace.`', async () => {

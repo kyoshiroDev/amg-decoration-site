@@ -284,6 +284,25 @@ describe('limites', () => {
   });
 });
 
+describe('30 connexions réussies par heure sans second facteur', () => {
+  it('épuisées par un tiers qui a le mot de passe : le titulaire passe depuis son appareil', async () => {
+    const seeded = await t.seed('CLIENT', { factor: true });
+    const { email } = seeded.account;
+    const owner = await t.signIn(seeded);
+    const attempt = (i: number) =>
+      t.browser('CLIENT', `198.51.100.${String(i)}`).login(email, PASSWORD);
+    for (let i = 0; i < 30; i += 1) await attempt(i);
+    expect((await attempt(30)).statusCode).toBe(429);
+    // Le compteur des appareils connus est distinct, et borné lui aussi.
+    for (let i = 0; i < 30; i += 1) {
+      owner.remoteAddress = `198.51.100.${String(100 + i)}`;
+      expect((await owner.login(email, PASSWORD)).statusCode).toBe(200);
+    }
+    owner.remoteAddress = '198.51.100.200';
+    expect((await owner.login(email, PASSWORD)).statusCode).toBe(429);
+  });
+});
+
 describe('ré-empreinte', () => {
   it('paramètres périmés : empreinte refaite ; une connexion concurrente échoue puis réussit', async () => {
     const { account } = await t.seed('CLIENT');

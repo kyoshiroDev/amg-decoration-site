@@ -16,6 +16,7 @@ import { AuthSessions } from './auth-sessions.service.js';
 import { FactorVerifier } from './factor-verifier.service.js';
 import type { Argon2Queue, Argon2Slot } from './password/argon2-queue.js';
 import type { PasswordHasher } from './password/password-hasher.js';
+import { assertPasswordInput } from './password/password-input.js';
 import { ARGON2_QUEUE, PASSWORD_HASHER } from './password/password.module.js';
 import { SessionAttempts } from './session-attempts.service.js';
 
@@ -42,6 +43,7 @@ export class ReauthService {
     session: AuthenticatedAccess,
     body: ReauthRequest,
   ): Promise<ReauthResponse> {
+    assertPasswordInput(body.password);
     const { audience, record, token } = session;
     await this.limits.check(request, audience, 'mfa');
     // Place dans la file AVANT la réservation de l'essai (file pleine : 503, rien n'est compté).

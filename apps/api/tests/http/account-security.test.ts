@@ -1,6 +1,8 @@
 // Ré-authentification, mot de passe, autres sessions et retrait du TOTP (ADR-0024, sections 1, 3 et 6).
 import { reauthResponseSchema, revokeOthersResponseSchema } from '@amg/shared-schemas';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PasswordHasher } from '../../src/auth/password/password-hasher.js';
+import { PASSWORD_HASHER } from '../../src/auth/password/password.module.js';
 import { errorBody } from '../../src/http/error-bodies.js';
 import { PASSWORD, WRONG_PASSWORD, wrongTotpCode } from '../support/credentials.js';
 import { AuthTestApp, type SeededAccount } from './auth-app.js';
@@ -133,6 +135,20 @@ it('« fermer les autres sessions » : session courante seule survivante, compte
     type: 'SESSIONS_REVOKED_ALL',
     details: { reason: 'others', count: 2 },
   });
+});
+
+it('mot de passe actuel borné en octets après NFKC : 400, sans vérification ni essai compté', async () => {
+  const seeded = await t.seed('CLIENT');
+  const browser = await t.signIn(seeded);
+  // U+FDFA : un caractère, 33 octets après NFKC.
+  const oversized = '\u{FDFA}'.repeat(100);
+  const change = { currentPassword: oversized, newPassword: NEW_PASSWORD };
+  const verify = vi.spyOn(t.app.get<PasswordHasher>(PASSWORD_HASHER), 'verify');
+  expect((await browser.post('/auth/reauth', { password: oversized })).statusCode).toBe(400);
+  expect((await browser.post('/auth/password', change)).statusCode).toBe(400);
+  expect(verify).not.toHaveBeenCalled();
+  const [session] = await t.infra.store.list(seeded.account.id, 'CLIENT');
+  expect(session?.failures).toBe(0);
 });
 
 describe('retrait du TOTP', () => {
