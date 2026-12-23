@@ -24,8 +24,9 @@
 --                 pendant une fenêtre de migration ou de restauration (EXPLOITATION.md §11).
 --   amg_app       rôle de l'API et du worker : lecture et écriture des données seulement (droits
 --                 accordés table par table dans les migrations) ; ni DDL, ni TRUNCATE, ni accès à
---                 _prisma_migrations ; sur security_events : SELECT seulement depuis le lot 3 ;
---                 aucune fonction exécutable sans GRANT explicite.
+--                 _prisma_migrations ; sur security_events : SELECT seulement au lot 3, aucun droit
+--                 depuis le lot 4 (migration …_journal_app_read_revoke) ; aucune fonction
+--                 exécutable sans GRANT explicite.
 --   amg_journal   pool du journal de sécurité de l'API et du worker (lot 3) : INSERT et SELECT sur
 --                 security_events (accordés par la migration 20261127120000_journal_role), rien
 --                 d'autre. Seul écrivain du journal : chaque événement est un INSERT seul, en
@@ -198,7 +199,10 @@ ALTER DEFAULT PRIVILEGES FOR ROLE amg_migrator REVOKE EXECUTE ON FUNCTIONS FROM 
 --         journal sans écrivain ; le marqueur posé (vérification finale, état final constaté),
 --         seul l'état final est admis : amg_journal SELECT et INSERT, amg_app SELECT seul (rendre
 --         l'INSERT à amg_app ou le retirer à amg_journal ferait taire ou contourner le pool du
---         journal) ;
+--         journal) ; cliquet du lot 4 (marqueur `amg_guard.journal_reader_split`) : tant qu'il est
+--         absent, amg_app avec SELECT seul ou sans aucun droit est admis ; posé (vérification
+--         finale, amg_app sans droit constaté), amg_app sans aucun droit seulement (lui rendre
+--         SELECT est un écart : le journal ne se lit que sur le pool d'amg_journal) ;
 --       index : aucun index unique autre que la clé primaire, aucun index partiel, sur expression ou
 --         d'exclusion (un index unique partiel, ou une fonction d'index qui lève une erreur,
 --         censurerait des événements choisis), aucun index invalide ou inachevé (reste d'un
@@ -207,7 +211,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE amg_migrator REVOKE EXECUTE ON FUNCTIONS FROM 
 --       type : la colonne `type` est toujours de type public.security_event_type, dont les valeurs
 --         de la migration initiale restent présentes, sous leur nom et dans leur ordre
 --         (ALTER TYPE … ADD VALUE reste permis ; RENAME VALUE, qui permettrait d'échanger deux
---         valeurs et donc de réécrire l'historique, est refusé dès le premier renommage) ;
+--         valeurs et donc de réécrire l'historique, est refusé dès le premier renommage) ; valeurs
+--         ajoutées par les migrations suivantes (`amg_guard.journal_added_labels()`, lot 4) : à
+--         cliquet, une valeur absente est admise tant qu'aucun rejeu ne l'a consignée
+--         (`amg_guard.journal_labels_seen`) ; ensuite, son absence (renommage) est un écart ; toujours
+--         placée après les valeurs initiales ;
 --       conversions et résolution de noms : aucune conversion (CREATE CAST), aucun opérateur,
 --         aucune fonction, aucun domaine, intervalle, classe d'opérateurs ni transformation qui
 --         prenne ou rende un « type du journal » (security_event_type, le type ligne de la table,
@@ -238,7 +246,8 @@ ALTER DEFAULT PRIVILEGES FOR ROLE amg_migrator REVOKE EXECUTE ON FUNCTIONS FROM 
 -- désactive les déclencheurs d'événement de ddl_command_end et sql_drop (celui de CONCURRENTLY
 -- reste actif), puis rejoue ce fichier, qui les réactive et vérifie l'état final, présence du
 -- journal comprise (docs/EXPLOITATION.md §11). Même chose pour une restauration
--- (droits restaurés après les déclencheurs). Nouvelles valeurs d'énumération : rien à changer ici.
+-- (droits restaurés après les déclencheurs). Nouvelle valeur d'énumération : l'ajouter à la fin
+-- (ni BEFORE ni AFTER), et à amg_guard.journal_added_labels() dans le même commit (cliquet).
 -- ---------------------------------------------------------------------------------------------
 
 CREATE SCHEMA IF NOT EXISTS amg_guard;
@@ -287,6 +296,31 @@ CREATE TABLE IF NOT EXISTS amg_guard.journal_writer_split (
 );
 REVOKE ALL ON TABLE amg_guard.journal_writer_split FROM PUBLIC;
 
+-- Cliquet de la lecture du journal (lot 4) : une ligne dès que la vérification finale a vu amg_app
+-- sans aucun droit sur le journal (migration …_journal_app_read_revoke appliquée). Ensuite, lui
+-- rendre SELECT est un écart. Écrit par le superutilisateur seulement ; lu par le contrôle.
+CREATE TABLE IF NOT EXISTS amg_guard.journal_reader_split (
+  split boolean PRIMARY KEY DEFAULT true CHECK (split)
+);
+REVOKE ALL ON TABLE amg_guard.journal_reader_split FROM PUBLIC;
+
+-- Valeurs de security_event_type ajoutées après la migration initiale, chacune par sa migration (à
+-- la fin de l'énumération). Une seule liste, lue par le contrôle et par la vérification finale.
+CREATE OR REPLACE FUNCTION amg_guard.journal_added_labels() RETURNS text[]
+  LANGUAGE sql IMMUTABLE
+  SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT ARRAY['ACTIVATION_LINK_REVOKED']::text[]
+$$;
+
+-- Cliquet des valeurs ajoutées (lot 4) : une ligne par valeur de journal_added_labels() vue présente
+-- par la vérification finale. Ensuite, son absence (renommage) est un écart. Écrit par le
+-- superutilisateur seulement ; lu par le contrôle.
+CREATE TABLE IF NOT EXISTS amg_guard.journal_labels_seen (
+  label text PRIMARY KEY
+);
+REVOKE ALL ON TABLE amg_guard.journal_labels_seen FROM PUBLIC;
+
 -- Tables « scellées » : porteuses du déclencheur de ligne du journal (par son nom ou sa fonction).
 CREATE OR REPLACE FUNCTION amg_guard.sealed_journals() RETURNS SETOF oid
   LANGUAGE sql STABLE
@@ -324,6 +358,7 @@ DECLARE
   app_role oid := to_regrole('amg_app');
   journal_role oid := to_regrole('amg_journal');
   writer_split CONSTANT boolean := EXISTS (SELECT FROM amg_guard.journal_writer_split);
+  reader_split CONSTANT boolean := EXISTS (SELECT FROM amg_guard.journal_reader_split);
   app_privileges text[];
   journal_privileges text[];
   event_type oid := to_regtype('public.security_event_type');
@@ -344,6 +379,9 @@ DECLARE
   journal oid;
   label text;
   matched integer;
+  added_label text;
+  added_order real;
+  last_base_order real;
 BEGIN
   IF append_only IS NULL
      OR NOT EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
@@ -450,7 +488,11 @@ BEGIN
     -- Droits : ACL explicite (NULL = droits par défaut, donc aucun pour amg_app) ; bénéficiaires
     -- limités au propriétaire, à amg_app et à amg_journal (PUBLIC a l'OID 0), sans option de
     -- transmission ; aucun droit de colonne. Cliquet (lot 3) : avant le marqueur, état d'origine ou
-    -- de transition, toujours avec un écrivain ; après, état final seulement.
+    -- de transition, toujours avec un écrivain ; après, amg_journal seul écrivain. Cliquet de
+    -- lecture (lot 4) : amg_app avec SELECT seul ou sans droit tant que son marqueur est absent,
+    -- sans droit ensuite. Avant le premier cliquet, une base migrée d'une traite (CI, préproduction
+    -- neuve : rôle du journal puis retrait de la lecture dans la même fenêtre) passe aussi par
+    -- amg_app sans droit, amg_journal écrivain : admis, le journal a toujours un écrivain.
     IF app_role IS NULL OR journal_role IS NULL
        OR EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.oid = journal AND c.relacl IS NULL)
        OR EXISTS (
@@ -471,13 +513,16 @@ BEGIN
       FROM pg_catalog.pg_class c, LATERAL pg_catalog.aclexplode(c.relacl) a
      WHERE c.oid = journal AND a.grantee = journal_role;
     IF writer_split THEN
-      IF app_privileges IS DISTINCT FROM ARRAY['SELECT']
-         OR journal_privileges IS DISTINCT FROM ARRAY['INSERT', 'SELECT'] THEN
+      IF journal_privileges IS DISTINCT FROM ARRAY['INSERT', 'SELECT']
+         OR (reader_split AND app_privileges IS DISTINCT FROM '{}'::text[])
+         OR (NOT reader_split AND app_privileges NOT IN (ARRAY['SELECT'], '{}'::text[])) THEN
         RETURN 'droits modifiés';
       END IF;
-    ELSIF NOT ((app_privileges = ARRAY['INSERT', 'SELECT'] AND journal_privileges = '{}'::text[])
-               OR (app_privileges IN (ARRAY['INSERT', 'SELECT'], ARRAY['SELECT'])
-                   AND journal_privileges = ARRAY['INSERT', 'SELECT'])) THEN
+    ELSIF reader_split
+          OR NOT ((app_privileges = ARRAY['INSERT', 'SELECT'] AND journal_privileges = '{}'::text[])
+                  OR (app_privileges IN (ARRAY['INSERT', 'SELECT'], ARRAY['SELECT'], '{}'::text[])
+                      AND journal_privileges = ARRAY['INSERT', 'SELECT'])) THEN
+      -- Cliquet de lecture posé sans celui du rôle du journal : état impossible par ce fichier.
       RETURN 'droits modifiés';
     END IF;
 
@@ -570,13 +615,31 @@ BEGIN
     IF matched <= cardinality(base_labels) THEN
       RETURN 'valeurs de security_event_type renommées ou réordonnées';
     END IF;
+    -- Valeurs ajoutées (cliquet) : après toutes les valeurs initiales ; absentes seulement tant
+    -- qu'aucun rejeu ne les a consignées.
+    SELECT max(e.enumsortorder) INTO last_base_order FROM pg_catalog.pg_enum e
+     WHERE e.enumtypid = event_type AND e.enumlabel::text = ANY (base_labels);
+    FOREACH added_label IN ARRAY amg_guard.journal_added_labels() LOOP
+      added_order := NULL;
+      SELECT e.enumsortorder INTO added_order FROM pg_catalog.pg_enum e
+       WHERE e.enumtypid = event_type AND e.enumlabel::text = added_label;
+      IF added_order IS NULL THEN
+        IF EXISTS (SELECT FROM amg_guard.journal_labels_seen s WHERE s.label = added_label) THEN
+          RETURN 'valeur ajoutée de security_event_type renommée ou supprimée';
+        END IF;
+      ELSIF added_order < last_base_order THEN
+        RETURN 'valeur ajoutée de security_event_type placée avant une valeur initiale';
+      END IF;
+    END LOOP;
   END LOOP;
   RETURN NULL;
 END;
 $$;
 
 -- État « stabilisé » du journal, hors fenêtre : écart de security_events_violation(), ou, en plus,
--- migration du rôle du journal (20261127120000_journal_role) appliquée sans aboutir à l'état final.
+-- migration du rôle du journal (20261127120000_journal_role) appliquée sans aboutir à l'état final,
+-- ou l'un des deux cliquets (écriture, lot 3 ; lecture, lot 4) non posé alors que son état final est
+-- atteint.
 -- Critère lu dans les catalogues seulement (jamais dans public._prisma_migrations, table
 -- d'amg_migrator que le superutilisateur ne lit pas, et dont amg_migrator peut de toute façon
 -- effacer les lignes) : `amg_journal` figure dans l'ACL du journal (seule la migration le lui
@@ -619,6 +682,13 @@ BEGIN
   END IF;
   IF final_state AND NOT EXISTS (SELECT FROM amg_guard.journal_writer_split) THEN
     RETURN 'cliquet du rôle du journal non posé (rejouer roles.sql)';
+  END IF;
+  -- Lecture retirée à amg_app (lot 4) sans le cliquet de lecture : un rejeu doit le poser.
+  IF final_state
+     AND NOT EXISTS (SELECT FROM pg_catalog.pg_class c, LATERAL pg_catalog.aclexplode(c.relacl) a
+                      WHERE c.oid = journal AND a.grantee = to_regrole('amg_app'))
+     AND NOT EXISTS (SELECT FROM amg_guard.journal_reader_split) THEN
+    RETURN 'cliquet de lecture non posé (rejouer roles.sql)';
   END IF;
   RETURN NULL;
 END;
@@ -684,15 +754,19 @@ $$;
 -- déclencheur ne s'appelle pas hors d'un déclencheur).
 REVOKE ALL ON FUNCTION amg_guard.security_events_append_only() FROM PUBLIC;
 REVOKE ALL ON FUNCTION amg_guard.sealed_journals() FROM PUBLIC;
+REVOKE ALL ON FUNCTION amg_guard.journal_added_labels() FROM PUBLIC;
 REVOKE ALL ON FUNCTION amg_guard.security_events_violation() FROM PUBLIC;
 REVOKE ALL ON FUNCTION amg_guard.protect_security_events() FROM PUBLIC;
 -- Contrôle hors fenêtre : superutilisateur seulement (fin de ce fichier, deploy.sh, watch.sh).
 REVOKE ALL ON FUNCTION amg_guard.security_events_settled_violation() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION amg_guard.security_events_append_only() TO amg_migrator;
 GRANT EXECUTE ON FUNCTION amg_guard.sealed_journals() TO amg_migrator;
+GRANT EXECUTE ON FUNCTION amg_guard.journal_added_labels() TO amg_migrator;
 GRANT EXECUTE ON FUNCTION amg_guard.security_events_violation() TO amg_migrator;
 GRANT SELECT ON TABLE amg_guard.journal_sealed TO amg_migrator;
 GRANT SELECT ON TABLE amg_guard.journal_writer_split TO amg_migrator;
+GRANT SELECT ON TABLE amg_guard.journal_reader_split TO amg_migrator;
+GRANT SELECT ON TABLE amg_guard.journal_labels_seen TO amg_migrator;
 
 -- Créés s'ils manquent, recréés si leur définition (événement, étiquettes, fonction) diffère, dans
 -- cette transaction (sans fenêtre où la protection disparaît au rejeu), puis réactivés (fin d'une
@@ -743,7 +817,8 @@ COMMIT;
 -- non scellée est un écart (journal descellé pendant une fenêtre, ou migration incomplète) ; un
 -- journal conforme et scellé pose le marqueur « scellé une fois, scellé toujours », et, si
 -- amg_journal en est le seul écrivain (état final de la migration 20261127120000_journal_role), le
--- marqueur du cliquet de ses droits.
+-- marqueur du cliquet de ses droits ; si amg_app n'a en outre plus aucun droit sur le journal
+-- (migration …_journal_app_read_revoke, lot 4), le marqueur du cliquet de lecture.
 DO $$
 DECLARE
   violation text := amg_guard.security_events_violation();
@@ -761,9 +836,22 @@ BEGIN
   END IF;
   IF sealed THEN
     INSERT INTO amg_guard.journal_sealed DEFAULT VALUES ON CONFLICT DO NOTHING;
+    -- Valeurs ajoutées présentes (lot 4) : consignées, leur absence devient un écart.
+    INSERT INTO amg_guard.journal_labels_seen (label)
+      SELECT e.enumlabel::text FROM pg_catalog.pg_enum e
+       WHERE e.enumtypid OPERATOR(pg_catalog.=) pg_catalog.to_regtype('public.security_event_type')
+         AND e.enumlabel::text OPERATOR(pg_catalog.=) ANY (amg_guard.journal_added_labels())
+      ON CONFLICT DO NOTHING;
     IF pg_catalog.has_table_privilege('amg_journal', journal, 'INSERT')
        AND NOT pg_catalog.has_table_privilege('amg_app', journal, 'INSERT') THEN
       INSERT INTO amg_guard.journal_writer_split DEFAULT VALUES ON CONFLICT DO NOTHING;
+      -- Cliquet de lecture (lot 4) : amg_app n'a plus aucun droit sur le journal (ACL sans entrée
+      -- pour lui ; security_events_violation() a déjà exclu tout droit de colonne et PUBLIC).
+      IF NOT EXISTS (SELECT FROM pg_catalog.pg_class c, LATERAL pg_catalog.aclexplode(c.relacl) a
+                      WHERE c.oid OPERATOR(pg_catalog.=) journal
+                        AND a.grantee OPERATOR(pg_catalog.=) pg_catalog.to_regrole('amg_app')) THEN
+        INSERT INTO amg_guard.journal_reader_split DEFAULT VALUES ON CONFLICT DO NOTHING;
+      END IF;
     END IF;
   END IF;
   -- Puis l'état stabilisé : une migration du rôle du journal restée inachevée (amg_app écrit

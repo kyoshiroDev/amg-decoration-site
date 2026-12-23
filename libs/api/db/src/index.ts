@@ -47,6 +47,7 @@ export {
   CSRF_CHECKS,
   DEVICE_LABEL_MAX_LENGTH,
   JOURNALED_EVENT_TYPES,
+  JOURNAL_SUPPRESSED_MAX,
   journalAudienceSchema,
   journalSessionIdSchema,
   securityEventSchema,

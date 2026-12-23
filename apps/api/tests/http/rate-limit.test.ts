@@ -6,7 +6,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { InjectOptions } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { errorBody } from '../../src/http/error-bodies.js';
-import { GLOBAL_RATE_LIMIT, accountHash, rateLimitKeys } from '../../src/http/rate-limit.js';
+import { GLOBAL_RATE_LIMIT } from '../../src/http/rate-limit.js';
 import { SECURITY_HEADERS } from '../../src/http/security-headers.js';
 import type { MemoryInfrastructure } from '../support/memory-infrastructure.js';
 import { TEST_ENV, loadTestConfig } from '../support/test-config.js';
@@ -180,13 +180,5 @@ describe('proxy de confiance (X-Forwarded-For)', () => {
       headers: { host: HOSTS.CLIENT, 'x-forwarded-host': HOSTS.ADMIN },
     });
     expect(response?.statusCode).toBe(404);
-  });
-});
-
-describe('clés des limiteurs du lot 4', () => {
-  it('hachent l’email normalisé : aucune adresse dans Redis', () => {
-    expect(accountHash('  Amandine@Example.TEST ')).toBe(accountHash('amandine@example.test'));
-    expect(rateLimitKeys.account('amandine@example.test')).toMatch(/^account:[0-9a-f]{64}$/);
-    expect(rateLimitKeys.account('amandine@example.test')).not.toContain('amandine');
   });
 });

@@ -243,6 +243,7 @@ describe('contrôle du rôle à chaque nouvelle connexion', () => {
       );
       expect(error instanceof DatabaseRoleError ? error.reasons : []).toEqual([
         'écriture du journal impossible',
+        'lecture du journal impossible',
         'droits hors du journal',
       ]);
     } finally {

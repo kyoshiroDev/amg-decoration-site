@@ -23,25 +23,34 @@ afterAll(async () => {
   await app.end();
 });
 
-const INSERT_USER = `INSERT INTO public.users (email, role, status, display_name, password_hash, failed_login_count, updated_at)
-  VALUES ($1, 'CLIENT', $2, $3, $4, $5, now())`;
+const INSERT_USER = `INSERT INTO public.users (email, role, status, display_name, password_hash, updated_at)
+  VALUES ($1, 'CLIENT', $2, $3, $4, now())`;
 const ARGON2ID = '$argon2id$v=19$m=19456,t=2,p=1$c2VsLWRlLXRlc3Q$aGFjaGUtZGUtdGVzdA';
 
 describe('users', () => {
   it('génère un identifiant UUID v7 et les valeurs par défaut', async () => {
     await inRolledBackTransaction(app, async () => {
       const id = await insertUser(app);
-      const { rows } = await app.query<{ version: number; status: string; failed: number }>(
-        `SELECT uuid_extract_version(id) AS version, status, failed_login_count AS failed FROM public.users WHERE id = $1`,
+      const { rows } = await app.query<{ version: number; status: string }>(
+        `SELECT uuid_extract_version(id) AS version, status FROM public.users WHERE id = $1`,
         [id],
       );
-      expect(rows).toEqual([{ version: 7, status: 'INVITED', failed: 0 }]);
+      expect(rows).toEqual([{ version: 7, status: 'INVITED' }]);
     });
+  });
+
+  it('n’a plus de colonnes de blocage (blocage dans Redis, ADR-0024)', async () => {
+    const { rows } = await app.query<{ column: string }>(
+      `SELECT a.attname::text AS column FROM pg_catalog.pg_attribute a
+        WHERE a.attrelid = 'public.users'::pg_catalog.regclass AND a.attnum > 0 AND NOT a.attisdropped
+          AND a.attname IN ('failed_login_count', 'locked_until')`,
+    );
+    expect(rows).toEqual([]);
   });
 
   it('accepte un compte actif avec une empreinte Argon2id', async () => {
     await inRolledBackTransaction(app, async () => {
-      await app.query(INSERT_USER, [uniqueEmail(), 'ACTIVE', 'Cliente', ARGON2ID, 0]);
+      await app.query(INSERT_USER, [uniqueEmail(), 'ACTIVE', 'Cliente', ARGON2ID]);
     });
   });
 
@@ -52,7 +61,7 @@ describe('users', () => {
       await expectSqlError(
         app,
         INSERT_USER,
-        [email, 'INVITED', 'Doublon', null, 0],
+        [email, 'INVITED', 'Doublon', null],
         SQLSTATE.uniqueViolation,
       );
     });
@@ -68,7 +77,7 @@ describe('users', () => {
       await expectSqlError(
         app,
         INSERT_USER,
-        [email, 'INVITED', 'Cliente', null, 0],
+        [email, 'INVITED', 'Cliente', null],
         SQLSTATE.checkViolation,
       );
     });
@@ -80,23 +89,22 @@ describe('users', () => {
       await expectSqlError(
         app,
         INSERT_USER,
-        [email, 'INVITED', 'Cliente', null, 0],
+        [email, 'INVITED', 'Cliente', null],
         SQLSTATE.stringTooLong,
       );
     });
   });
 
   it.each([
-    ['une empreinte qui n’est pas Argon2id', 'ACTIVE', '$argon2i$v=19$m=4096,t=3,p=1$abc$def', 0],
-    ['un mot de passe en clair', 'ACTIVE', 'motdepasse', 0],
-    ['un compte invité avec mot de passe', 'INVITED', ARGON2ID, 0],
-    ['un compteur d’échecs négatif', 'ACTIVE', ARGON2ID, -1],
-  ])('refuse %s', async (_label, status, hash, failed) => {
+    ['une empreinte qui n’est pas Argon2id', 'ACTIVE', '$argon2i$v=19$m=4096,t=3,p=1$abc$def'],
+    ['un mot de passe en clair', 'ACTIVE', 'motdepasse'],
+    ['un compte invité avec mot de passe', 'INVITED', ARGON2ID],
+  ])('refuse %s', async (_label, status, hash) => {
     await inRolledBackTransaction(app, async () => {
       await expectSqlError(
         app,
         INSERT_USER,
-        [uniqueEmail(), status, 'Cliente', hash, failed],
+        [uniqueEmail(), status, 'Cliente', hash],
         SQLSTATE.checkViolation,
       );
     });
@@ -107,7 +115,7 @@ describe('users', () => {
       await expectSqlError(
         app,
         INSERT_USER,
-        [uniqueEmail(), 'INVITED', '   ', null, 0],
+        [uniqueEmail(), 'INVITED', '   ', null],
         SQLSTATE.checkViolation,
       );
     });

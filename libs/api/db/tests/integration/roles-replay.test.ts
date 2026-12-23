@@ -170,7 +170,7 @@ describe('sessions du superutilisateur', () => {
   });
 });
 
-describe('cliquet du rôle du journal (migration 20261127120000_journal_role)', () => {
+describe('cliquets du rôle du journal (20261127120000_journal_role) et de la lecture (lot 4)', () => {
   let superuser: pg.Client;
 
   beforeAll(async () => {
@@ -192,13 +192,63 @@ describe('cliquet du rôle du journal (migration 20261127120000_journal_role)', 
     expect(await settled()).toBeNull();
   });
 
-  it('cliquet effacé, état final : signalé, puis reposé par le rejeu', async () => {
+  it('cliquets effacés, état final : signalés, puis reposés par le rejeu', async () => {
     await superuser.query('BEGIN');
     try {
+      await superuser.query('DELETE FROM amg_guard.journal_reader_split');
       await superuser.query('DELETE FROM amg_guard.journal_writer_split');
       expect(await settled()).toBe('cliquet du rôle du journal non posé (rejouer roles.sql)');
     } finally {
       await superuser.query('ROLLBACK');
+    }
+    await superuser.query('BEGIN');
+    try {
+      await superuser.query('DELETE FROM amg_guard.journal_reader_split');
+      expect(await settled()).toBe('cliquet de lecture non posé (rejouer roles.sql)');
+    } finally {
+      await superuser.query('ROLLBACK');
+    }
+  });
+
+  it('cliquet de lecture effacé : reposé par le rejeu de roles.sql', async () => {
+    await superuser.query('DELETE FROM amg_guard.journal_reader_split');
+    try {
+      expect(await settled()).toBe('cliquet de lecture non posé (rejouer roles.sql)');
+    } finally {
+      await superuser.query(ROLES_SQL);
+    }
+    expect(await settled()).toBeNull();
+    const marker = await superuser.query<{ split: boolean }>(
+      'SELECT split FROM amg_guard.journal_reader_split',
+    );
+    expect(marker.rows).toEqual([{ split: true }]);
+  });
+
+  it('état intermédiaire du lot 3 (amg_app en lecture) sans marqueur : admis, rejeu sans marqueur', async () => {
+    // Base au lot 3 : SELECT d'amg_app encore présent, aucun cliquet de lecture. Le rejeu réussit
+    // et ne pose pas le marqueur (amg_app a encore un droit).
+    await superuser.query('DELETE FROM amg_guard.journal_reader_split');
+    await superuser.query('GRANT SELECT ON public.security_events TO amg_app');
+    try {
+      expect(await settled()).toBeNull();
+      await superuser.query(ROLES_SQL);
+      const marker = await superuser.query('SELECT 1 FROM amg_guard.journal_reader_split');
+      expect(marker.rows).toEqual([]);
+    } finally {
+      await superuser.query('REVOKE SELECT ON public.security_events FROM amg_app');
+      await superuser.query(ROLES_SQL);
+    }
+    expect(await settled()).toBeNull();
+  });
+
+  it('cliquet de lecture posé : rendre SELECT à amg_app est refusé au rôle des migrations', async () => {
+    await migrator.query('BEGIN');
+    try {
+      await expect(
+        migrator.query('GRANT SELECT ON public.security_events TO amg_app'),
+      ).rejects.toThrow(/journal de sécurité/);
+    } finally {
+      await migrator.query('ROLLBACK');
     }
   });
 
@@ -207,8 +257,9 @@ describe('cliquet du rôle du journal (migration 20261127120000_journal_role)', 
     // cliquet n'est pas encore posé : security_events_violation() l'admet (état de transition),
     // la vérification finale de roles.sql le refuse. Hors transaction : roles.sql a ses propres
     // BEGIN … COMMIT ; l'état est restauré dans `finally`.
+    await superuser.query('DELETE FROM amg_guard.journal_reader_split');
     await superuser.query('DELETE FROM amg_guard.journal_writer_split');
-    await superuser.query('GRANT INSERT ON public.security_events TO amg_app');
+    await superuser.query('GRANT SELECT, INSERT ON public.security_events TO amg_app');
     try {
       const { rows } = await superuser.query<{ violation: string | null }>(
         'SELECT amg_guard.security_events_violation() AS violation',
@@ -223,7 +274,7 @@ describe('cliquet du rôle du journal (migration 20261127120000_journal_role)', 
       const marker = await superuser.query('SELECT 1 FROM amg_guard.journal_writer_split');
       expect(marker.rows).toEqual([]);
     } finally {
-      await superuser.query('REVOKE INSERT ON public.security_events FROM amg_app');
+      await superuser.query('REVOKE SELECT, INSERT ON public.security_events FROM amg_app');
       await superuser.query(ROLES_SQL);
     }
     expect(await settled()).toBeNull();
@@ -231,6 +282,10 @@ describe('cliquet du rôle du journal (migration 20261127120000_journal_role)', 
       'SELECT split FROM amg_guard.journal_writer_split',
     );
     expect(marker.rows).toEqual([{ split: true }]);
+    const readerMarker = await superuser.query<{ split: boolean }>(
+      'SELECT split FROM amg_guard.journal_reader_split',
+    );
+    expect(readerMarker.rows).toEqual([{ split: true }]);
   });
 
   it('le contrôle stabilisé n’est exécutable par aucun rôle de l’application', async () => {
@@ -240,5 +295,103 @@ describe('cliquet du rôle du journal (migration 20261127120000_journal_role)', 
         WHERE r.rolname OPERATOR(pg_catalog.=) ANY (ARRAY['amg_app', 'amg_journal', 'amg_migrator']::name[])`,
     );
     expect(rows).toEqual([{ can: false }, { can: false }, { can: false }]);
+  });
+});
+
+describe('valeurs ajoutées de security_event_type (cliquet, ADR-0024)', () => {
+  let superuser: pg.Client;
+
+  beforeAll(async () => {
+    superuser = await connectAs(SUPERUSER_ROLE);
+  });
+
+  afterAll(async () => {
+    await superuser.end();
+  });
+
+  async function violation(): Promise<string | null> {
+    const { rows } = await superuser.query<{ violation: string | null }>(
+      'SELECT amg_guard.security_events_violation() AS violation',
+    );
+    return rows[0]?.violation ?? null;
+  }
+
+  it('ajout final admis : base migrée conforme, valeur consignée par le rejeu', async () => {
+    expect(await violation()).toBeNull();
+    const { rows } = await superuser.query<{ label: string }>(
+      'SELECT s.label FROM amg_guard.journal_labels_seen s ORDER BY 1',
+    );
+    expect(rows).toEqual([{ label: 'ACTIVATION_LINK_REVOKED' }]);
+    const order = await superuser.query<{ last: string }>(
+      `SELECT e.enumlabel::text AS last FROM pg_catalog.pg_enum e
+        WHERE e.enumtypid OPERATOR(pg_catalog.=) 'public.security_event_type'::pg_catalog.regtype
+        ORDER BY e.enumsortorder DESC LIMIT 1`,
+    );
+    expect(order.rows).toEqual([{ last: 'ACTIVATION_LINK_REVOKED' }]);
+  });
+
+  it('avant la migration (valeur absente, jamais consignée) : admis ; consignée : écart', async () => {
+    // Absence simulée par un renommage dans une transaction annulée du superutilisateur.
+    await superuser.query('BEGIN');
+    try {
+      await superuser.query(
+        `ALTER TYPE public.security_event_type RENAME VALUE 'ACTIVATION_LINK_REVOKED' TO 'PROBE_RENAMED'`,
+      );
+      expect(await violation()).toBe('valeur ajoutée de security_event_type renommée ou supprimée');
+      await superuser.query('DELETE FROM amg_guard.journal_labels_seen');
+      expect(await violation()).toBeNull();
+    } finally {
+      await superuser.query('ROLLBACK');
+    }
+  });
+
+  it('valeur ajoutée placée avant une valeur initiale : écart', async () => {
+    await superuser.query('BEGIN');
+    try {
+      await superuser.query(
+        `UPDATE pg_catalog.pg_enum SET enumsortorder = -1
+          WHERE enumtypid OPERATOR(pg_catalog.=) 'public.security_event_type'::pg_catalog.regtype
+            AND enumlabel OPERATOR(pg_catalog.=) 'ACTIVATION_LINK_REVOKED'`,
+      );
+      expect(await violation()).toBe(
+        'valeur ajoutée de security_event_type placée avant une valeur initiale',
+      );
+    } finally {
+      await superuser.query('ROLLBACK');
+    }
+  });
+
+  it('un ADD VALUE en fin d’énumération passe le déclencheur sous le rôle des migrations', async () => {
+    await migrator.query('BEGIN');
+    try {
+      await migrator.query(`ALTER TYPE public.security_event_type ADD VALUE 'PROBE_LATE_VALUE'`);
+    } finally {
+      await migrator.query('ROLLBACK');
+    }
+  });
+
+  it('renommer la valeur ajoutée est refusé au rôle des migrations', async () => {
+    await migrator.query('BEGIN');
+    try {
+      await expect(
+        migrator.query(
+          `ALTER TYPE public.security_event_type RENAME VALUE 'ACTIVATION_LINK_REVOKED' TO 'PROBE_RENAMED'`,
+        ),
+      ).rejects.toThrow(/journal de sécurité/);
+    } finally {
+      await migrator.query('ROLLBACK');
+    }
+  });
+
+  it('la liste et le marqueur sont en lecture seule pour le rôle des migrations', async () => {
+    const { rows } = await superuser.query<Record<string, boolean>>(
+      `SELECT pg_catalog.has_function_privilege('amg_migrator', 'amg_guard.journal_added_labels()', 'EXECUTE') AS migrator_execute,
+              pg_catalog.has_function_privilege('amg_app', 'amg_guard.journal_added_labels()', 'EXECUTE') AS app_execute,
+              pg_catalog.has_table_privilege('amg_migrator', 'amg_guard.journal_labels_seen', 'SELECT') AS migrator_select,
+              pg_catalog.has_table_privilege('amg_migrator', 'amg_guard.journal_labels_seen', 'INSERT, UPDATE, DELETE, TRUNCATE') AS migrator_write`,
+    );
+    expect(rows).toEqual([
+      { migrator_execute: true, app_execute: false, migrator_select: true, migrator_write: false },
+    ]);
   });
 });

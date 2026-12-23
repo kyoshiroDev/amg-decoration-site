@@ -1,6 +1,6 @@
 # Exceptions de l'analyse Trivy de l'image des MIGRATIONS seulement (deploy.yml, job `build-api`).
 # L'image de l'API n'en a aucune : le CLI Prisma et son arbre en sont exclus (ADR-0023).
-# Même exception, même échéance, que .github/audit-exceptions.json : à retirer ensemble.
+# Mêmes exceptions, mêmes échéances, que .github/audit-exceptions.json : à retirer ensemble.
 vulnerabilities:
   - id: CVE-2026-121707
     expired_at: 2027-01-31
@@ -9,5 +9,14 @@ vulnerabilities:
       Schema.TemplateLiteral). Chargé seulement par le CLI Prisma pour lire prisma.config.ts (entrée de
       confiance, dans l'image), dans un conteneur ponctuel sans sortie réseau ; jamais par l'API.
   - id: GHSA-7589-6fvf-x4pw
+    expired_at: 2027-01-31
+    statement: Même avis, sous son identifiant GitHub (selon la base utilisée par Trivy).
+  - id: CVE-2026-139877
+    expired_at: 2027-01-31
+    statement: >-
+      GHSA-f763-mv98-7rv9, mysql2 3.24.4 épinglé exactement par prisma 7.10.1. Chargé seulement par
+      « prisma studio » sur une base MySQL ; cette image ne lance que « prisma migrate deploy », sur
+      PostgreSQL, dans un conteneur ponctuel sans sortie réseau ; jamais par l'API.
+  - id: GHSA-f763-mv98-7rv9
     expired_at: 2027-01-31
     statement: Même avis, sous son identifiant GitHub (selon la base utilisée par Trivy).

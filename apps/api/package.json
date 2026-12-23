@@ -20,6 +20,7 @@
     "@nestjs/common": "12.6.2",
     "@nestjs/core": "12.6.2",
     "@nestjs/platform-fastify": "12.6.2",
+    "@node-rs/argon2": "2.2.2",
     "fastify": "5.12.8",
     "ioredis": "6.0.0",
     "reflect-metadata": "0.2.2",

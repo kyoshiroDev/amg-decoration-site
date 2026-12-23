@@ -14,6 +14,14 @@ const SESSION_ID = 'AAAAAAAAAAAAAAAAAAAAAA';
 
 const base = { userId: USER, actorId: null, ip: '203.0.113.7', device: 'Firefox sur Linux' };
 
+const SYNTHESIS = {
+  limiter: 'journal-budget',
+  suppressedType: 'LOGIN_FAILED',
+  suppressed: 12,
+  adminSuppressed: 0,
+  hour: '2026-11-27T10:00:00.000Z',
+} as const;
+
 /** Double du client : retient le texte et les valeurs de chaque requête. */
 function fakeWriter(): JournalWriter & {
   readonly calls: { readonly sql: string; readonly values: readonly unknown[] }[];
@@ -30,6 +38,85 @@ describe('securityEventSchema', () => {
   it.each<SecurityEventInput>([
     { type: 'LOGOUT', ...base, details: { audience: 'ADMIN' } },
     {
+      type: 'LOGIN_SUCCEEDED',
+      ...base,
+      details: {
+        audience: 'ADMIN',
+        sessionId: SESSION_ID,
+        via: 'password',
+        secondFactor: 'totp',
+        knownDevice: true,
+      },
+    },
+    {
+      type: 'MFA_SUCCEEDED',
+      ...base,
+      details: { audience: 'CLIENT', method: 'recovery', context: 'login' },
+    },
+    {
+      type: 'MFA_FAILED',
+      ...base,
+      details: {
+        audience: 'ADMIN',
+        method: 'enrollment',
+        context: 'activation',
+        reason: 'invalid',
+      },
+    },
+    {
+      type: 'MFA_ENROLLED',
+      ...base,
+      details: { audience: 'ADMIN', replaced: false, context: 'activation' },
+    },
+    {
+      type: 'MFA_RESET',
+      ...base,
+      details: { audience: 'CLIENT', by: 'self', verified: null },
+    },
+    {
+      type: 'MFA_RESET',
+      ...base,
+      details: { audience: 'ADMIN', by: 'operator', verified: 'callback' },
+    },
+    {
+      type: 'RECOVERY_CODES_REGENERATED',
+      ...base,
+      details: { audience: 'CLIENT', count: 10, reason: 'enrollment' },
+    },
+    {
+      type: 'SESSIONS_REVOKED_ALL',
+      ...base,
+      details: { audience: 'CLIENT', reason: 'mfa', count: 2, keptSessionId: SESSION_ID },
+    },
+    {
+      type: 'RECOVERY_CODE_USED',
+      ...base,
+      details: { audience: 'ADMIN', remaining: 9, context: 'login' },
+    },
+    {
+      type: 'LOGIN_FAILED',
+      ...base,
+      userId: null,
+      details: { audience: 'CLIENT', reason: 'unknown-account', knownDevice: false },
+    },
+    {
+      type: 'ACCOUNT_LOCKED',
+      ...base,
+      details: {
+        audience: 'ADMIN',
+        factor: 'password',
+        scope: 'account',
+        attempts: 5,
+        lockSeconds: 86_400,
+      },
+    },
+    {
+      type: 'RATE_LIMITED',
+      ...base,
+      details: { audience: 'CLIENT', limiter: 'login-ip' },
+    },
+    { type: 'RATE_LIMITED', ...base, details: SYNTHESIS },
+    {
       type: 'SESSION_REVOKED',
       ...base,
       details: { audience: 'CLIENT', reason: 'limit', sessionId: SESSION_ID },
@@ -40,12 +127,48 @@ describe('securityEventSchema', () => {
       ...base,
       details: { audience: 'CLIENT', failed: ['token', 'origin'] },
     },
+    { type: 'PASSWORD_CHANGED', ...base, details: { audience: 'CLIENT', via: 'activation' } },
+    {
+      type: 'ENROLLMENT_CODE_ISSUED',
+      ...base,
+      details: { audience: 'ADMIN', by: 'issue-enrollment-code', expiresInMinutes: 30 },
+    },
+    {
+      type: 'ACTIVATION_LINK_ISSUED',
+      ...base,
+      details: { audience: 'ADMIN', purpose: 'MFA_RESET', by: 'reset-mfa', expiresInHours: 1 },
+    },
+    {
+      type: 'ACTIVATION_LINK_CONSUMED',
+      ...base,
+      details: { audience: 'ADMIN', purpose: 'INVITATION', enrollmentCode: true },
+    },
+    { type: 'ACCESS_DENIED', ...base, details: { audience: 'CLIENT', reason: 'activation-token' } },
+    {
+      type: 'ACTIVATION_LINK_REVOKED',
+      ...base,
+      actorId: null,
+      details: { audience: 'ADMIN', purpose: 'INVITATION', by: 'revoke-links' },
+    },
+    {
+      type: 'ACTIVATION_LINK_REVOKED',
+      ...base,
+      details: { audience: 'CLIENT', purpose: 'MFA_RESET', by: 'enrollment-attempts' },
+    },
   ])('accepte un événement $type conforme', (event) => {
     expect(securityEventSchema.safeParse(event).success).toBe(true);
   });
 
   it.each([
-    ['un type sans schéma', { type: 'LOGIN_SUCCEEDED', ...base, details: {} }],
+    [
+      'une réinitialisation serveur sans vérification d’identité',
+      {
+        type: 'MFA_RESET',
+        ...base,
+        details: { audience: 'ADMIN', by: 'operator', verified: null },
+      },
+    ],
+    ['un type sans schéma', { type: 'EMAIL_CHANGED', ...base, details: {} }],
     [
       'un champ inconnu dans details',
       { type: 'LOGOUT', ...base, details: { audience: 'ADMIN', email: 'a@b.c' } },
@@ -53,6 +176,28 @@ describe('securityEventSchema', () => {
     [
       'un champ inconnu à la racine',
       { type: 'LOGOUT', ...base, token: 'x', details: { audience: 'ADMIN' } },
+    ],
+    [
+      'une synthèse sans supprimé',
+      { type: 'RATE_LIMITED', ...base, details: { ...SYNTHESIS, suppressed: 0 } },
+    ],
+    [
+      'une synthèse au type inconnu',
+      { type: 'RATE_LIMITED', ...base, details: { ...SYNTHESIS, suppressedType: 'AUTRE' } },
+    ],
+    ['un limiteur inconnu', { type: 'RATE_LIMITED', ...base, details: { limiter: 'autre' } }],
+    [
+      'une adresse dans un échec de connexion',
+      {
+        type: 'LOGIN_FAILED',
+        ...base,
+        details: {
+          audience: 'ADMIN',
+          reason: 'wrong-password',
+          knownDevice: true,
+          email: 'a@b.c',
+        },
+      },
     ],
     ['une audience inconnue', { type: 'LOGOUT', ...base, details: { audience: 'ROOT' } }],
     [
@@ -76,6 +221,30 @@ describe('securityEventSchema', () => {
       { type: 'LOGOUT', ...base, ip: '999.0.0.1', details: { audience: 'ADMIN' } },
     ],
     [
+      'une révocation de lien d’un usage inconnu',
+      {
+        type: 'ACTIVATION_LINK_REVOKED',
+        ...base,
+        details: { audience: 'ADMIN', purpose: 'LOGIN', by: 'revoke-links' },
+      },
+    ],
+    [
+      'une révocation de lien d’un auteur inconnu',
+      {
+        type: 'ACTIVATION_LINK_REVOKED',
+        ...base,
+        details: { audience: 'ADMIN', purpose: 'INVITATION', by: 'api' },
+      },
+    ],
+    [
+      'une révocation de lien qui cite le jeton',
+      {
+        type: 'ACTIVATION_LINK_REVOKED',
+        ...base,
+        details: { audience: 'ADMIN', purpose: 'INVITATION', by: 'revoke-links', token: 'x' },
+      },
+    ],
+    [
       'un appareil trop long',
       { type: 'LOGOUT', ...base, device: 'x'.repeat(65), details: { audience: 'ADMIN' } },
     ],
@@ -89,10 +258,26 @@ describe('securityEventSchema', () => {
 
   it('ne sait écrire que des types de l’énumération de la base', () => {
     expect(JOURNALED_EVENT_TYPES).toEqual([
+      'LOGIN_SUCCEEDED',
+      'LOGIN_FAILED',
+      'ACCOUNT_LOCKED',
+      'MFA_SUCCEEDED',
+      'MFA_FAILED',
+      'MFA_ENROLLED',
+      'MFA_RESET',
+      'RECOVERY_CODES_REGENERATED',
+      'RECOVERY_CODE_USED',
+      'RATE_LIMITED',
       'LOGOUT',
       'SESSION_REVOKED',
+      'PASSWORD_CHANGED',
+      'SESSIONS_REVOKED_ALL',
       'ACCESS_DENIED',
       'CSRF_REJECTED',
+      'ENROLLMENT_CODE_ISSUED',
+      'ACTIVATION_LINK_ISSUED',
+      'ACTIVATION_LINK_CONSUMED',
+      'ACTIVATION_LINK_REVOKED',
     ]);
   });
 });

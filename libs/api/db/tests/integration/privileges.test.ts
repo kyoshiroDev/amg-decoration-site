@@ -1,9 +1,10 @@
-// Moindre privilège (ADR-0023) : attributs des rôles, droits exacts des rôles de l'API et du journal
-// table par table et colonne par colonne, aucune fonction exécutable sans droit déclaré, et refus
-// de tout DDL.
+// Moindre privilège (ADR-0023, ADR-0024) : attributs des rôles, droits exacts des rôles de l'API et
+// du journal table par table et colonne par colonne (UPDATE de l'API limité à des colonnes depuis le
+// lot 4), aucune fonction exécutable sans droit déclaré, et refus de tout DDL.
 // Une nouvelle table sans droits déclarés, ou avec des droits en trop, fait échouer
 // `EXPECTED_APP_PRIVILEGES` ; une fonction exécutable par l'API sans être déclarée fait échouer
 // `EXPECTED_APP_FUNCTIONS`.
+import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -13,8 +14,10 @@ import {
   MIGRATOR_ROLE,
   SQLSTATE,
   connectAs,
+  digest32,
   expectSqlError,
   inRolledBackTransaction,
+  insertUser,
 } from './test-database.js';
 
 /** Droits attendus du rôle de l'API sur chaque relation du schéma public (ordre alphabétique). */
@@ -22,10 +25,10 @@ const EXPECTED_APP_PRIVILEGES: Readonly<Record<string, readonly string[]>> = {
   _prisma_migrations: [],
   activation_tokens: ['DELETE', 'INSERT', 'SELECT'],
   enrollment_codes: ['DELETE', 'INSERT', 'SELECT'],
-  recovery_codes: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
-  security_events: ['SELECT'],
-  totp_factors: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
-  users: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'],
+  recovery_codes: ['DELETE', 'INSERT', 'SELECT'],
+  security_events: [],
+  totp_factors: ['DELETE', 'INSERT', 'SELECT'],
+  users: ['DELETE', 'INSERT', 'SELECT'],
 };
 
 /** Droits attendus du rôle du journal : `security_events` seulement (lot 3). */
@@ -49,13 +52,35 @@ const RELATION_PRIVILEGES_SQL = `SELECT c.relname,
  WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
  GROUP BY c.relname ORDER BY c.relname`;
 
-/** UPDATE limité à des colonnes : `table.colonne` (ordre alphabétique). */
+/**
+ * UPDATE limité à des colonnes : `table.colonne`, comparé après tri par points de code (le tri SQL
+ * dépend de la collation de la base). Migration `20261128100000_account_column_privileges` :
+ * `users`, `totp_factors` et `recovery_codes` n'ont plus d'UPDATE de table.
+ */
 const EXPECTED_APP_COLUMN_UPDATES: readonly string[] = [
   'activation_tokens.consumed_at',
   'activation_tokens.revoked_at',
   'enrollment_codes.consumed_at',
   'enrollment_codes.revoked_at',
+  'recovery_codes.consumed_at',
+  'totp_factors.confirmed_at',
+  'totp_factors.key_version',
+  'totp_factors.last_used_step',
+  'totp_factors.secret_auth_tag',
+  'totp_factors.secret_ciphertext',
+  'totp_factors.secret_iv',
+  'totp_factors.updated_at',
+  'users.last_login_at',
+  'users.password_changed_at',
+  'users.password_hash',
+  'users.status',
+  'users.updated_at',
 ];
+
+/** Tri par points de code, indépendant de la collation. */
+function sortedByCodePoint(values: readonly string[]): string[] {
+  return [...values].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+}
 
 /** Fonctions du schéma public exécutables par le rôle de l'API (aucune à ce jour). */
 const EXPECTED_APP_FUNCTIONS: readonly string[] = [];
@@ -251,7 +276,7 @@ describe('propriété et droits sur les objets', () => {
     expect(rows).toEqual([{ columns: 0, functions: 0 }]);
   });
 
-  it('n’accorde l’UPDATE des liens et codes que sur les colonnes de fin de vie', async () => {
+  it('n’accorde l’UPDATE des comptes, facteurs, liens et codes que sur les colonnes déclarées', async () => {
     const { rows } = await app.query<{ column: string }>(
       `SELECT c.relname || '.' || a.attname AS column
          FROM pg_catalog.pg_class c
@@ -259,10 +284,11 @@ describe('propriété et droits sur les objets', () => {
          JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
         WHERE n.nspname = 'public' AND c.relkind = 'r'
           AND pg_catalog.has_column_privilege('amg_app', c.oid, a.attnum, 'UPDATE')
-          AND NOT pg_catalog.has_table_privilege('amg_app', c.oid, 'UPDATE')
-        ORDER BY 1`,
+          AND NOT pg_catalog.has_table_privilege('amg_app', c.oid, 'UPDATE')`,
     );
-    expect(rows.map((row) => row.column)).toEqual(EXPECTED_APP_COLUMN_UPDATES);
+    expect(sortedByCodePoint(rows.map((row) => row.column))).toEqual(
+      sortedByCodePoint(EXPECTED_APP_COLUMN_UPDATES),
+    );
   });
 
   it('aucune fonction du schéma public n’est exécutable par l’API sans droit déclaré', async () => {
@@ -374,21 +400,23 @@ describe('propriété et droits sur les objets', () => {
     ]);
   });
 
-  it.each(['amg_guard.journal_sealed', 'amg_guard.journal_writer_split'])(
-    'le marqueur %s est en lecture seule pour le rôle des migrations',
-    async (marker) => {
-      const { rows } = await migrator.query<Record<string, boolean>>(
-        `SELECT pg_catalog.has_table_privilege('amg_migrator', $1, 'SELECT') AS migrator_select,
+  it.each([
+    'amg_guard.journal_sealed',
+    'amg_guard.journal_writer_split',
+    'amg_guard.journal_reader_split',
+    'amg_guard.journal_labels_seen',
+  ])('le marqueur %s est en lecture seule pour le rôle des migrations', async (marker) => {
+    const { rows } = await migrator.query<Record<string, boolean>>(
+      `SELECT pg_catalog.has_table_privilege('amg_migrator', $1, 'SELECT') AS migrator_select,
                 pg_catalog.has_table_privilege('amg_migrator', $1, 'INSERT, UPDATE, DELETE, TRUNCATE') AS migrator_write,
                 pg_catalog.has_table_privilege('amg_app', $1, 'SELECT') AS app_select,
                 pg_catalog.has_table_privilege('amg_journal', $1, 'SELECT') AS journal_select`,
-        [marker],
-      );
-      expect(rows).toEqual([
-        { migrator_select: true, migrator_write: false, app_select: false, journal_select: false },
-      ]);
-    },
-  );
+      [marker],
+    );
+    expect(rows).toEqual([
+      { migrator_select: true, migrator_write: false, app_select: false, journal_select: false },
+    ]);
+  });
 });
 
 describe('le rôle du journal ne fait rien d’autre qu’écrire et lire le journal', () => {
@@ -416,6 +444,102 @@ describe('le rôle du journal ne fait rien d’autre qu’écrire et lire le jou
   );
 });
 
+describe('UPDATE de l’API restreint par colonnes (lot 4)', () => {
+  const ARGON2ID = '$argon2id$v=19$m=19456,t=2,p=1$c2VsLWRlLXRlc3Q$aGFjaGUtZGUtdGVzdA';
+
+  /** Compte actif, avec un facteur TOTP et un code de secours ; renvoie son identifiant. */
+  async function insertAccount(): Promise<string> {
+    const userId = await insertUser(app);
+    await app.query(
+      `UPDATE public.users SET status = 'ACTIVE', password_hash = $2, updated_at = now() WHERE id = $1`,
+      [userId, ARGON2ID],
+    );
+    await app.query(
+      `INSERT INTO public.totp_factors
+         (user_id, secret_ciphertext, secret_iv, secret_auth_tag, key_version, updated_at)
+       VALUES ($1, $2, $3, $4, 1, now())`,
+      [userId, randomBytes(20), randomBytes(12), randomBytes(16)],
+    );
+    await app.query(`INSERT INTO public.recovery_codes (user_id, code_hmac) VALUES ($1, $2)`, [
+      userId,
+      digest32(),
+    ]);
+    return userId;
+  }
+
+  it.each([
+    ['l’email d’un compte', `UPDATE public.users SET email = 'autre@exemple.test' WHERE id = $1`],
+    ['le rôle d’un compte', `UPDATE public.users SET role = 'ADMIN' WHERE id = $1`],
+    ['le nom affiché', `UPDATE public.users SET display_name = 'Autre' WHERE id = $1`],
+    ['l’identifiant d’un compte', `UPDATE public.users SET id = uuidv7() WHERE id = $1`],
+    ['la date de création d’un compte', `UPDATE public.users SET created_at = now() WHERE id = $1`],
+    [
+      'le compte d’un facteur',
+      `UPDATE public.totp_factors SET user_id = user_id WHERE user_id = $1`,
+    ],
+    [
+      'la création d’un facteur',
+      `UPDATE public.totp_factors SET created_at = now() WHERE user_id = $1`,
+    ],
+    [
+      'l’empreinte d’un code de secours',
+      `UPDATE public.recovery_codes SET code_hmac = code_hmac WHERE user_id = $1`,
+    ],
+    [
+      'le compte d’un code de secours',
+      `UPDATE public.recovery_codes SET user_id = user_id WHERE user_id = $1`,
+    ],
+    [
+      'la création d’un code de secours',
+      `UPDATE public.recovery_codes SET created_at = now() WHERE user_id = $1`,
+    ],
+  ])('refuse de modifier %s', async (_label, sql) => {
+    await inRolledBackTransaction(app, async () => {
+      const userId = await insertAccount();
+      await expectSqlError(app, sql, [userId], SQLSTATE.insufficientPrivilege);
+    });
+  });
+
+  it.each([
+    [
+      'l’empreinte, le statut et les dates d’un compte',
+      `UPDATE public.users SET password_hash = password_hash, password_changed_at = now(),
+              status = 'ACTIVE', last_login_at = now(), updated_at = now() WHERE id = $1`,
+    ],
+    [
+      'le secret chiffré et l’anti-rejeu d’un facteur',
+      `UPDATE public.totp_factors SET secret_ciphertext = secret_ciphertext, secret_iv = secret_iv,
+              secret_auth_tag = secret_auth_tag, key_version = key_version, confirmed_at = now(),
+              last_used_step = 1, updated_at = now() WHERE user_id = $1`,
+    ],
+    [
+      'la consommation d’un code de secours',
+      `UPDATE public.recovery_codes SET consumed_at = now() WHERE user_id = $1`,
+    ],
+  ])('admet la modification de %s', async (_label, sql) => {
+    await inRolledBackTransaction(app, async () => {
+      const userId = await insertAccount();
+      const result = await app.query(sql, [userId]);
+      expect(result.rowCount).toBe(1);
+    });
+  });
+
+  it.each([
+    ['users', `SELECT password_hash, status FROM public.users WHERE id = $1 FOR UPDATE`],
+    [
+      'totp_factors',
+      `SELECT last_used_step FROM public.totp_factors WHERE user_id = $1 FOR UPDATE`,
+    ],
+    ['recovery_codes', `SELECT id FROM public.recovery_codes WHERE user_id = $1 FOR UPDATE`],
+  ])('admet SELECT … FOR UPDATE sur %s', async (_table, sql) => {
+    await inRolledBackTransaction(app, async () => {
+      const userId = await insertAccount();
+      const result = await app.query(sql, [userId]);
+      expect(result.rowCount).toBe(1);
+    });
+  });
+});
+
 describe('le rôle de l’API ne fait aucun DDL', () => {
   it.each([
     ['créer une table', 'CREATE TABLE public.intrusion (id int)'],
@@ -437,6 +561,10 @@ describe('le rôle de l’API ne fait aucun DDL', () => {
     [
       'écrire dans le journal (réservé au rôle du journal)',
       `INSERT INTO public.security_events (type) VALUES ('LOGIN_FAILED')`,
+    ],
+    [
+      'lire le journal (réservé au rôle du journal, lot 4)',
+      'SELECT id FROM public.security_events',
     ],
   ])('refuse de %s', async (_label, sql) => {
     await inRolledBackTransaction(app, async () => {

@@ -175,10 +175,14 @@ services:
       REDIS_PORT: '6379'
       REDIS_USER: amg_api
       REDIS_PASSWORD_FILE: /run/secrets/redis_api_password
+      TOTP_KEYS_FILE: /run/secrets/totp_keys
+      RECOVERY_PEPPER_FILE: /run/secrets/recovery_pepper
     secrets:
       - pg_app_password
       - pg_journal_password
       - redis_api_password
+      - totp_keys
+      - recovery_pepper
     # Fichier de drainage de la bascule (/tmp/drain) ; rien d'autre n'est écrit.
     tmpfs:
       - /tmp:size=8m,mode=1777,noexec,nosuid,nodev
@@ -229,6 +233,12 @@ secrets:
     file: ${AMG_DIR}/secrets/pg_journal_password
   redis_api_password:
     file: ${AMG_DIR}/secrets/redis_api_password
+  # Clés de l'authentification (CRM 3, lot 4, ADR-0024) : clés TOTP versionnées et poivre des codes
+  # de secours et d'enrôlement (EXPLOITATION.md, §11, « Clés de l'authentification »).
+  totp_keys:
+    file: ${AMG_DIR}/secrets/totp_keys
+  recovery_pepper:
+    file: ${AMG_DIR}/secrets/recovery_pepper
 
 volumes:
   pgdata:

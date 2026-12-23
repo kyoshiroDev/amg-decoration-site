@@ -10,7 +10,7 @@ import {
   type SessionParams,
 } from '@amg/shared-schemas';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { CurrentSession } from '../access/access.decorators.js';
+import { AllowStages, CurrentSession } from '../access/access.decorators.js';
 import type { AuthenticatedAccess } from '../access/request-access.js';
 import { SessionRoutes } from './session-routes.service.js';
 
@@ -40,6 +40,7 @@ export class AdminSessionController {
   }
 
   @Post('session/logout')
+  @AllowStages('AUTHENTICATED', 'MFA_REQUIRED', 'MFA_ENROLL')
   @HttpCode(204)
   async logout(
     @CurrentSession() session: AuthenticatedAccess,
@@ -76,6 +77,7 @@ export class ClientSessionController {
   }
 
   @Post('session/logout')
+  @AllowStages('AUTHENTICATED', 'MFA_REQUIRED', 'MFA_ENROLL')
   @HttpCode(204)
   async logout(
     @CurrentSession() session: AuthenticatedAccess,

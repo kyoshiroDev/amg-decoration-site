@@ -1,7 +1,8 @@
 // Garde de session (2e garde globale, refus par défaut, ADR-0023) : toute route exige une session
-// valide de l'audience de son hôte, à l'étape `AUTHENTICATED`, sauf `@Public()`. Le cookie lu est
-// celui de l'hôte ; un jeton d'une autre audience est refusé (et journalisé). Absent, mal formé,
-// inconnu, expiré, révoqué ou d'une autre audience : même 401. Magasin indisponible : 503.
+// valide de l'audience de son hôte, à une étape admise (`AUTHENTICATED` seule, ou celles
+// d'`@AllowStages()`), sauf `@Public()`. Le cookie lu est celui de l'hôte ; un jeton d'une autre
+// audience est refusé (et journalisé). Absent, mal formé, inconnu, expiré, révoqué, d'une autre
+// audience ou à une étape non admise : même 401. Magasin indisponible : 503.
 import {
   Inject,
   Injectable,
@@ -16,15 +17,12 @@ import { SESSION_STORE } from '../infrastructure/tokens.js';
 import { SecurityJournal } from '../journal/security-journal.service.js';
 import { isSessionToken } from '../session/session-token.js';
 import type { SessionStage, SessionStore } from '../session/session.types.js';
-import { IS_PUBLIC } from './access.decorators.js';
+import { ALLOWED_STAGES, IS_PUBLIC } from './access.decorators.js';
 import { requestAudience, setRequestSession } from './request-access.js';
 import { SESSION_COOKIE_NAMES } from './session-cookies.js';
 
-/**
- * Étapes admises par défaut : authentification complète seulement. Le lot 4 ajoute un décorateur
- * pour les routes des étapes intermédiaires (TOTP attendu ou à enrôler).
- */
-const ROUTE_STAGES: readonly SessionStage[] = ['AUTHENTICATED'];
+/** Étapes admises sans `@AllowStages()` : authentification complète seulement. */
+const DEFAULT_STAGES: readonly SessionStage[] = ['AUTHENTICATED'];
 
 @Injectable()
 export class SessionGuard implements CanActivate {
@@ -51,17 +49,31 @@ export class SessionGuard implements CanActivate {
 
     const lookup = await this.store.validate(token, audience);
     if (lookup.status === 'audience') {
-      await this.journal.recordOnce(lookup.publicId, {
-        type: 'ACCESS_DENIED',
-        userId: lookup.userId,
-        actorId: null,
-        ip: clientIp(request),
-        device: deviceLabel(request.headers['user-agent']),
-        details: { audience, reason: 'audience' },
-      });
+      await this.journal.recordOnce(
+        lookup.publicId,
+        {
+          type: 'ACCESS_DENIED',
+          userId: lookup.userId,
+          actorId: null,
+          ip: clientIp(request),
+          device: deviceLabel(request.headers['user-agent']),
+          details: { audience, reason: 'audience' },
+        },
+        {
+          // Session valide, de l'autre audience que celle de l'hôte.
+          path: 'authenticated',
+          audience: audience === 'ADMIN' ? 'CLIENT' : 'ADMIN',
+          userId: lookup.userId,
+        },
+      );
       throw new UnauthorizedException();
     }
-    if (lookup.status === 'absent' || !ROUTE_STAGES.includes(lookup.record.stage)) {
+    const stages =
+      this.reflector.getAllAndOverride<readonly SessionStage[] | undefined>(ALLOWED_STAGES, [
+        context.getHandler(),
+        context.getClass(),
+      ]) ?? DEFAULT_STAGES;
+    if (lookup.status === 'absent' || !stages.includes(lookup.record.stage)) {
       throw new UnauthorizedException();
     }
     setRequestSession(request, { audience, token, record: lookup.record });

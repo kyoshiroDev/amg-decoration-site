@@ -4,11 +4,11 @@
 # appels et rejouent des réponses choisies par chaque cas. Lancé par ci.yml (job « Budget mémoire
 # AMG ») et deploy.yml (job `build`), et à la main depuis la racine du dépôt :
 #   deploy/ci/test-scripts.sh
-# Couvre : liste blanche de amg_run (règles du rôle migrate, mode et groupe du secret), règles de
+# Couvre : liste blanche de amg_run (règles des rôles migrate et cli, mode et groupe des secrets), account.sh, règles de
 # routeur Traefik admises par watch.sh, filtre de la liste de restauration, alertes de watch.sh sur
-# un LOGIN d'amg_migrator hors fenêtre et sur un TRUSTED_PROXY qui n'est pas le sous-réseau d'entrée,
+# un LOGIN d'amg_migrator hors fenêtre, sur la mémoire de Redis et sur un TRUSTED_PROXY qui n'est pas le sous-réseau d'entrée,
 # le refus (code 7) de restore-gate.sh avant toute écriture quand la fenêtre est déjà ouverte,
-# l'utilisateur ACL Redis de l'API (modèle du serveur identique à la CI), le refus de deploy.sh
+# les utilisateurs ACL Redis de l'API et de la surveillance (modèle du serveur identique à la CI), le refus de deploy.sh
 # quand TRUSTED_PROXY diffère du sous-réseau d'entrée, et la fenêtre de migration de deploy.sh (ouverture seulement
 # si roles.sql rejoué, journal conforme et roles.sql à jour, fermeture même en cas d'échec, d'erreur
 # de fermeture, d'interruption ou de second signal, aucune bascule sans migrations réussies et
@@ -47,7 +47,8 @@ mkdir -p "$STUB/bin"
 cat >"$STUB/bin/stat" <<'EOF'
 #!/usr/bin/env bash
 case "${*: -1}" in
-  *pg_migrator_password) echo "${STUB_STAT:-640 65532}" ;;
+  *pg_migrator_password | */secrets/pg_app_password | */secrets/pg_journal_password | */secrets/redis_api_password \
+    | */secrets/totp_keys | */secrets/recovery_pepper) echo "${STUB_STAT:-640 65532}" ;;
   *) exec /usr/bin/stat "$@" ;;
 esac
 EOF
@@ -85,12 +86,87 @@ export PATH="$STUB/bin:$PATH"
   for bad in '644 65532' '600 65532' '660 65532' '640 0' '640 1000'; do
     refute "secret « $bad » refusé" env STUB_STAT="$bad" bash -c "source '$BIN/amg-common.sh'; AMG_ROOT='$AMG_ROOT' AMG_RUN_ROLE=migrate AMG_RUN_ENV=staging amg_run_value_ok -v '$mount_ok'"
   done
+
+  # Rôle cli (account.sh) : ses cinq secrets, le réseau de données, le journal none ; rien d'autre.
+  for name in pg_app_password pg_journal_password redis_api_password totp_keys recovery_pepper; do
+    file=$AMG_ROOT/staging/secrets/$name
+    printf 'x' >"$file"
+    check "secret $name admis pour cli" as cli staging -v "$file:/run/secrets/$name:ro"
+    refute "secret $name refusé en écriture" as cli staging -v "$file:/run/secrets/$name"
+    refute "secret $name refusé pour migrate" as migrate staging -v "$file:/run/secrets/$name:ro"
+    refute "secret $name refusé pour backup" as backup staging -v "$file:/run/secrets/$name:ro"
+    refute "secret $name d'un autre environnement refusé" as cli prod -v "$file:/run/secrets/$name:ro"
+  done
+  refute "secret monté sous un autre nom refusé" as cli staging \
+    -v "$AMG_ROOT/staging/secrets/totp_keys:/run/secrets/recovery_pepper:ro"
+  refute "secret des migrations refusé pour cli" as cli staging -v "$mount_ok"
+  printf 'x' >"$AMG_ROOT/staging/secrets/pg_password"
+  refute "mot de passe du superutilisateur refusé pour cli" as cli staging \
+    -v "$AMG_ROOT/staging/secrets/pg_password:/run/secrets/pg_password:ro"
+  check "réseau de données admis pour cli" as cli staging --network amg-staging_data
+  refute "réseau de données d'un autre environnement refusé pour cli" as cli staging --network amg-prod_data
+  check "journal none admis pour cli" as cli staging --log-driver none
+  refute "autre pilote de journal refusé" as cli staging --log-driver json-file
+  refute "journal none refusé hors cli" as backup staging --log-driver none
+  digest=exemple/image@sha256:$(printf '0%.0s' {1..64})
+  refute "-t refusé hors cli" amg_run staging backup 64m -t -- "$digest" 2>/dev/null
+  refute "rôle cli sans journal none refusé" amg_run staging cli 64m -i -t -- "$digest" 2>/dev/null
+
   mv "$secret" "$secret.real"
   ln -s "$secret.real" "$secret"
   refute "secret par lien symbolique refusé" as migrate staging -v "$mount_ok"
   refute "dossier secrets toujours refusé en montage ordinaire" as backup prod \
     -v "$AMG_ROOT/prod/secrets:/s:ro"
   check "dossier des sauvegardes admis" as backup prod -v "$AMG_ROOT/backups/prod:/backup/db:ro"
+  echo "$passed" >>"$T/passed"
+  exit "$failures"
+) || failures=$((failures + $?))
+
+# --- account.sh : arguments, terminal, options du conteneur --------------------------------------
+(
+  A=$T/account
+  mkdir -p "$A/bin" "$A/root/staging/secrets"
+  cp "$BIN/account.sh" "$A/bin/"
+  # Double d'amg-common.sh : retient les arguments de amg_run, un par ligne.
+  cat >"$A/bin/amg-common.sh" <<'EOF'
+amg_run() { printf '%s\n' "wait=$AMG_ONEOFF_WAIT" "$@" >"$AMG_ROOT/args"; }
+EOF
+  cat >"$A/root/staging/amg.env" <<'EOF'
+AMG_ENV=staging
+API_IMAGE=ghcr.io/exemple/amg-api
+API_DIGEST=sha256:abc
+ADMIN_ORIGIN=https://admin.exemple.test
+CLIENT_ORIGIN=https://espace.exemple.test
+TRUSTED_PROXY=198.51.100.0/24
+EOF
+  run() { AMG_ROOT=$A/root bash "$A/bin/account.sh" "$@" >/dev/null 2>&1; }
+  # Pseudo-terminal (util-linux) : `script` transmet le code de sortie avec -e.
+  run_tty() { AMG_ROOT=$A/root script -qec "$(printf '%q ' bash "$A/bin/account.sh" "$@")" /dev/null >/dev/null 2>&1 </dev/null; }
+  code() { local want=$1; shift; "$@"; [ "$?" = "$want" ]; }
+  check "sans argument : usage" code 2 run_tty
+  check "environnement inconnu refusé" code 2 run_tty autre create-admin
+  check "commande inconnue refusée" code 2 run_tty staging deploy
+  check "adresse en argument refusée" code 2 run_tty staging create-admin titulaire@exemple.test
+  check "reset-mfa sans vérification refusé" code 2 run_tty staging reset-mfa
+  check "vérification inconnue refusée" code 2 run_tty staging reset-mfa --verified email
+  check "sans terminal : refus" code 2 run staging create-admin
+  check "environnement absent : refus" code 1 run_tty prod create-admin
+  refute "aucun conteneur après un refus" test -e "$A/root/args"
+  check "commande admise dans un terminal" run_tty staging reset-mfa --verified callback
+  args=$(cat "$A/root/args" 2>/dev/null)
+  check "commande transmise à l'image en service" test "$(tail -n 6 <<<"$args" | tr '\n' ' ')" \
+    = "-- ghcr.io/exemple/amg-api@sha256:abc apps/api/dist/cli.js reset-mfa --verified callback "
+  check "attente courte du verrou, rôle cli" test "$(head -n 4 <<<"$args" | tr '\n' ' ')" = "wait=60 staging cli 192m "
+  for option in '-i' '-t' '--log-driver none' '--read-only' '--cap-drop ALL' '--user 65532:65532' \
+    '--network amg-staging_data' '--security-opt no-new-privileges:true'; do
+    check "option $option présente" grep -qF -- " $option " <<<" ${args//$'\n'/ } "
+  done
+  refute "commandes de comptes fermées à la clé de déploiement" grep -q account "$BIN/deploy-gate.sh"
+  # Même configuration que le service api de Compose : une variable ajoutée là-bas doit l'être ici.
+  for name in $(sed -n '/^  api:/,/^  [a-z]/s/^      \([A-Z_]*\):.*/\1/p' "$ROOT/deploy/compose.yaml"); do
+    case "$name" in NODE_ENV | HOST | PORT) continue ;; esac
+    check "variable $name de l'API transmise" grep -qE "^$name=" <<<"$args"
+  done
   echo "$passed" >>"$T/passed"
   exit "$failures"
 ) || failures=$((failures + $?))
@@ -538,9 +614,16 @@ cat >"$WSTUB/docker" <<'EOF'
 # Double de docker pour watch.sh : un environnement de préproduction avec un seul postgres sain.
 case "$1" in
   info) case "$*" in *DockerRootDir*) echo /var/lib/docker ;; *) echo 'systemd 2' ;; esac ;;
-  ps) case "$*" in *service=postgres*) echo "$STUB_PG" ;; *service=api*) echo "$STUB_API_ID" ;; esac ;;
+  ps)
+    case "$*" in
+      *service=postgres*) echo "$STUB_PG" ;;
+      *service=api*) echo "$STUB_API_ID" ;;
+      *service=redis*health=starting*) [ -z "${STUB_REDIS_STARTING:-}" ] || echo "$STUB_REDIS" ;;
+      *service=redis*) [ -z "${STUB_REDIS:-}" ] || echo "$STUB_REDIS" ;;
+    esac
+    ;;
   network) [ "$2" = inspect ] && case "$*" in *Internal*) echo true ;; *IPAM*) echo "${STUB_EDGE_SUBNET-198.51.100.0/24}" ;; esac ;;
-  compose) printf '%s\n' postgres api ;;
+  compose) printf '%s\n' ${STUB_SERVICES:-postgres api} ;;
   inspect)
     case "$*" in
       *State.Status*) echo 'running healthy 0 false' ;;
@@ -552,6 +635,17 @@ case "$1" in
       *rolcanlogin*) echo "${STUB_LOGIN:-f}" ;;
       *to_regprocedure*) echo "${STUB_GUARDS:-t t}" ;;
       *'select amg_guard.security_events_settled_violation()'*) echo "${STUB_JOURNAL:-}" ;;
+      *n_tup_ins*)
+        [ "${STUB_VOLUME:-}" != erreur ] || exit 1
+        [ -z "${STUB_VOLUME:-}" ] || echo "$STUB_VOLUME"
+        ;;
+      *redis-cli*)
+        # Arguments et entrée standard gardés pour vérifier par où passe le mot de passe.
+        printf '%s\n' "$*" >"$STUB_REDIS_CALL.args"
+        cat >"$STUB_REDIS_CALL.stdin"
+        [ "${STUB_REDIS_INFO:-}" != erreur ] || exit 1
+        printf '%b' "${STUB_REDIS_INFO:-}"
+        ;;
     esac
     ;;
 esac
@@ -564,6 +658,11 @@ run_watch() { # $1 1 pour tenir le verrou de l'environnement (fenêtre en cours)
   shift
   rm -rf "$w"
   mkdir -p "$w/amg/secrets" "$w/amg/logs" "$w/amg/staging/compose" "$w/cg"
+  [ -z "${JOURNAL_SAMPLES:-}" ] || printf '%b' "$JOURNAL_SAMPLES" >"$w/amg/logs/.watch-journal-staging"
+  if [ -n "${REDIS_WATCH_PW+x}" ]; then
+    mkdir -p "$w/amg/staging/secrets"
+    printf '%s' "$REDIS_WATCH_PW" >"$w/amg/staging/secrets/redis_watch_password"
+  fi
   printf 'HC_WATCH_URL=https://hc.invalid/x\nTRAEFIK_CONTAINER=traefik\n' >"$w/amg/secrets/watch.env"
   printf 'AMG_PROJECT=amg-staging\nAMG_ENV=staging\nAMG_EDGE_NETWORK=amg_edge_staging\nTRUSTED_PROXY=198.51.100.0/24\nAPI_IMAGE=ghcr.io/p/amg-api\nAPI_DIGEST=%s\n' \
     "$API_D" >"$w/amg/staging/amg.env"
@@ -603,6 +702,111 @@ run_watch 0 STUB_GUARDS='t f'
 check "watch : fonction de l'état stabilisé absente (ancien roles.sql) signalée" grep -q "contrôle de l'état stabilisé du journal absent" "$WATCH_OUT"
 run_watch 0 STUB_GUARDS='f f'
 check "watch : aucune garde avec l'API activée signalée" grep -q 'garde du journal de sécurité absente' "$WATCH_OUT"
+
+# --- watch.sh : volume du journal de sécurité (ADR-0024, section 9) -------------------------------
+NOW=$(date +%s)
+JOURNAL_STATE_FILE=$T/watch/amg/logs/.watch-journal-staging
+volume() { # $1 relevés du fichier d'état, $2 réponse de la base ; variables suivantes : double
+  JOURNAL_SAMPLES=$1
+  run_watch 0 STUB_VOLUME="$2"
+  JOURNAL_SAMPLES=''
+}
+quiet() { ! grep -qE 'événements de sécurité écrits|volume du journal|journal de sécurité de' "$WATCH_OUT"; }
+state_is() { [ "$(awk '{ print $2, $3 }' "$JOURNAL_STATE_FILE" | tr '\n' '|')" = "$1" ]; }
+volume '' '5-9 9000 1000'
+check "watch : premier relevé du journal, sans alerte" quiet
+check "watch : premier relevé du journal enregistré" state_is '5-9 9000|'
+volume "$((NOW - 7200)) 5-9 1000\n" '5-9 3000 1000'
+check "watch : 2 000 insertions en 24 h admises" quiet
+check "watch : relevé horaire ajouté" state_is '5-9 1000|5-9 3000|'
+volume "$((NOW - 7200)) 5-9 1000\n" '5-9 3001 1000'
+check "watch : plus de 2 000 insertions en 24 h signalées" grep -q '2001 événements de sécurité écrits en 24 h' "$WATCH_OUT"
+volume "$((NOW - 600)) 5-9 1000\n" '5-9 1100 1000'
+check "watch : un relevé par heure au plus" state_is '5-9 1000|'
+volume "$((NOW - 90000)) 5-9 100\n$((NOW - 87000)) 5-9 2500\n$((NOW - 40000)) 5-9 3000\n" '5-9 4400 1000'
+check "watch : insertions de plus de 24 h oubliées" quiet
+check "watch : relevés trop anciens retirés" state_is '5-9 2500|5-9 3000|5-9 4400|'
+volume "$((NOW - 7200)) 5-9 90000\n" '5-9 50 1000'
+check "watch : compteur réinitialisé, sans fausse alerte" quiet
+check "watch : compteur réinitialisé, nouvelle base" state_is '5-9 50|'
+volume "$((NOW - 7200)) 5-9 50\n" '5-9 2100 1000'
+check "watch : alerte rétablie après une réinitialisation" grep -q '2050 événements de sécurité écrits' "$WATCH_OUT"
+volume "$((NOW - 7200)) 5-9 100\n" '6-9 90000 1000'
+check "watch : base restaurée, sans fausse alerte" quiet
+check "watch : base restaurée, nouvelle base" state_is '6-9 90000|'
+volume 'illisible\n-1 x y\n' '5-9 9000 1000'
+check "watch : fichier d'état illisible, repris à neuf" state_is '5-9 9000|'
+volume '' "5-9 10 $((512 * 1024 * 1024))"
+check "watch : journal de 512 Mio admis" quiet
+volume '' "5-9 10 $((513 * 1024 * 1024))"
+check "watch : journal au-delà de 512 Mio signalé" grep -q 'journal de sécurité de 513 Mio' "$WATCH_OUT"
+volume '' 'erreur'
+check "watch : volume illisible signalé" grep -q 'volume du journal de sécurité illisible' "$WATCH_OUT"
+volume '' ''
+check "watch : base sans journal, aucun signalement" quiet
+
+# --- watch.sh : mémoire de Redis (ADR-0024, section 4) --------------------------------------------
+# Mot de passe factice, propre à ces tests.
+REDIS_TEST_PW='test-only/redis+watch='
+REDIS_CALL=$T/redis-call
+redis_watch() { # $1 réponse d'INFO (%b) ; variables suivantes : double
+  local info=$1
+  shift
+  rm -f "$REDIS_CALL".*
+  run_watch 0 STUB_REDIS=redis0000001 STUB_REDIS_CALL="$REDIS_CALL" STUB_REDIS_INFO="$info" "$@"
+}
+memory_info() { printf '# Memory\\r\\nused_memory:%s\\r\\nused_memory_human:x\\r\\nused_memory_peak:99999999\\r\\nmaxmemory:%s\\r\\nmaxmemory_human:x\\r\\nmaxmemory_policy:noeviction\\r\\n' "$1" "$2"; }
+redis_quiet() { ! grep -qi 'redis' "$WATCH_OUT"; }
+redis_unreadable() { grep -q 'staging : mémoire de Redis illisible' "$WATCH_OUT"; }
+REDIS_WATCH_PW=$REDIS_TEST_PW
+redis_watch "$(memory_info 1000 10000)"
+check "watch : Redis sous le seuil, aucun signalement" redis_quiet
+check "watch : INFO demandé sous amg_watch" grep -q -- '--user amg_watch info memory' "$REDIS_CALL.args"
+check "watch : mot de passe Redis transmis par l'entrée standard" test "$(cat "$REDIS_CALL.stdin")" = "$REDIS_TEST_PW"
+refute "watch : mot de passe Redis absent des arguments de docker" grep -qF -- "$REDIS_TEST_PW" "$REDIS_CALL.args"
+redis_watch "$(memory_info 7000 10000)"
+check "watch : Redis à 70 % exactement admis" redis_quiet
+redis_watch "$(memory_info 7001 10000)"
+check "watch : Redis juste au-dessus de 70 % signalé" grep -q 'staging : Redis utilise' "$WATCH_OUT"
+redis_watch "$(memory_info $((40 * 1024 * 1024)) $((48 * 1024 * 1024)))"
+check "watch : Redis au-dessus du seuil signalé avec ses valeurs" grep -q 'staging : Redis utilise 40 Mio sur 48 Mio (seuil 70 %' "$WATCH_OUT"
+refute "watch : mot de passe Redis absent du journal" grep -qF -- "$REDIS_TEST_PW" "$WATCH_OUT"
+redis_watch erreur
+check "watch : Redis injoignable signalé" redis_unreadable
+redis_watch 'AUTH failed: WRONGPASS invalid username-password pair\nNOAUTH Authentication required.\n'
+check "watch : authentification Redis refusée signalée" redis_unreadable
+refute "watch : mot de passe Redis absent du journal en cas d'échec" grep -qF -- "$REDIS_TEST_PW" "$WATCH_OUT"
+redis_watch ''
+check "watch : réponse vide de Redis signalée" redis_unreadable
+redis_watch 'used_memory:1000\r\n'
+check "watch : maxmemory absent de la réponse signalé" redis_unreadable
+redis_watch "$(memory_info 1000 0)"
+check "watch : maxmemory nul signalé" grep -q 'staging : Redis sans maxmemory' "$WATCH_OUT"
+redis_watch erreur STUB_REDIS_STARTING=1
+check "watch : Redis en cours de démarrage, aucune fausse alerte" redis_quiet
+REDIS_WATCH_PW=''
+redis_watch "$(memory_info 1000 10000)"
+check "watch : secret Redis vide signalé" grep -q 'mémoire de Redis non surveillée : .*redis_watch_password absent' "$WATCH_OUT"
+unset REDIS_WATCH_PW
+redis_watch "$(memory_info 1000 10000)"
+check "watch : secret Redis absent signalé" grep -q 'mémoire de Redis non surveillée : .*redis_watch_password absent' "$WATCH_OUT"
+refute "watch : secret Redis absent, Redis non interrogé" test -e "$REDIS_CALL.args"
+redis_watch "$(memory_info 1000 10000)" STUB_SERVICES=postgres
+check "watch : secret Redis absent sans API, simple note" grep -q 'non surveillée (.*API non activée)' "$WATCH_OUT"
+refute "watch : secret Redis absent sans API, aucune alerte" grep -q 'mémoire de Redis non surveillée :' "$WATCH_OUT"
+
+# --- Empreinte du journal par mois civil (amg-common.sh, restore-test.sh) ------------------------
+fingerprint_sql() { bash -c 'source "$1"; shift; amg_journal_fingerprint_sql "$@"' bash "$BIN/amg-common.sh" "$@" 2>/dev/null; }
+check "empreinte du journal : regroupée par mois civil en UTC" \
+  grep -qF "date_trunc('month', e.occurred_at, 'UTC')" <<<"$(fingerprint_sql)"
+check "empreinte du journal : délai allongé dans la session seulement" \
+  grep -qx "SET statement_timeout = '30min';" <<<"$(fingerprint_sql)"
+check "empreinte du journal : bornée au dernier identifiant donné" \
+  grep -qF "e.id <= '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'::uuid" <<<"$(fingerprint_sql 0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b)"
+refute "empreinte du journal : identifiant mal formé refusé" fingerprint_sql "x' or true --"
+check "restore-test : empreinte par mois civil, lue sur l'entrée de psql" \
+  grep -qF 'amg_journal_fingerprint_sql | as_role "$fingerprint_role" "$NEW_DB" -q' "$BIN/restore-test.sh"
+refute "restore-test : plus d'empreinte en une seule chaîne" grep -q 'string_agg(pg_catalog.format' "$BIN/restore-test.sh"
 
 # --- restore-gate.sh : fenêtre déjà ouverte refusée avant toute écriture -------------------------
 # Une copie du script par cas, sa racine (/opt/amg) et son PATH (fixé à /usr/bin:/bin) redirigés
@@ -704,6 +908,28 @@ check "restore-gate : restauration réussie" test "$GATE_RC" = 0
 check "restore-gate : fenêtre contrôlée avant la création de la base neuve" \
   awk '/rolcanlogin/ && !l { l = NR } /CREATE DATABASE amg_restore/ && !c { c = NR } END { exit !(l && c && l < c) }' "$GATE_SQL"
 check "restore-gate : ancienne base fermée à amg_app et amg_migrator" gate_sql_has 'FROM PUBLIC, amg_app, amg_migrator'
+
+# --- restore-test : droits d'amg_app sur le journal, trois états (ADR-0024, section 10) ----------
+(
+  # shellcheck source=deploy/bin/amg-common.sh
+  source "$BIN/amg-common.sh"
+  rights() { amg_app_journal_rights_ok "$@" >/dev/null; }
+  check "droits du journal : avant le rôle du journal, SELECT et INSERT" rights f f 'INSERT,SELECT'
+  refute "droits du journal : avant le rôle du journal, SELECT seul refusé" rights f f 'SELECT'
+  check "droits du journal : après le rôle du journal, SELECT seul" rights t f 'SELECT'
+  refute "droits du journal : après le rôle du journal, INSERT refusé" rights t f 'INSERT,SELECT'
+  refute "droits du journal : après le rôle du journal, aucun droit refusé" rights t f ''
+  check "droits du journal : après le retrait de la lecture, aucun droit" rights t t ''
+  refute "droits du journal : après le retrait de la lecture, SELECT refusé" rights t t 'SELECT'
+  refute "droits du journal : après le retrait de la lecture, UPDATE refusé" rights t t 'UPDATE'
+  refute "droits du journal : lecture retirée sans rôle du journal refusée" rights f t ''
+  check "restore-test : contrôle des trois états branché" \
+    grep -qF 'amg_app_journal_rights_ok "$journal_role_expected" "$journal_read_revoked"' "$BIN/restore-test.sh"
+  check "restore-test : empreinte sous amg_journal après le rôle du journal" \
+    grep -qF '[ "$journal_role_expected" = t ] && fingerprint_role=amg_journal' "$BIN/restore-test.sh"
+  echo "$passed" >>"$T/passed"
+  exit "$failures"
+) || failures=$((failures + $?))
 check "restore-gate : ancienne base fermée à amg_journal" grep -qE 'ON DATABASE amg_avant_[0-9]{12} FROM amg_journal$' "$GATE_SQL"
 check "restore-gate : journal restauré vérifié par la fonction de l'état stabilisé" gate_sql_has 'select amg_guard.security_events_settled_violation()'
 run_gate etat-non-stabilise STUB_VIOLATION='cliquet du rôle du journal non posé (rejouer roles.sql)'
@@ -723,7 +949,12 @@ check "redis.conf : amg_api limité au préfixe de son environnement, sans canal
 check "redis.conf : utilisateur default désactivé" grep -qx 'user default off' "$REDIS_CONF"
 check "redis.conf : sans éviction" grep -qx 'maxmemory-policy noeviction' "$REDIS_CONF"
 refute "redis.conf : ni requirepass ni aclfile" grep -qE '^(requirepass|aclfile)' "$REDIS_CONF"
-check "redis.conf : un seul utilisateur en plus de default" test "$(grep -cE '^user ' "$REDIS_CONF")" = 2
+refute "redis.conf : utilisateur de sonde de la CI absent" \
+  grep -qE "amg_ci_probe|[+]memory|[+]scan" "$REDIS_CONF"
+check "redis.conf : amg_watch limité à INFO, sans clé ni canal, avec sa propre empreinte" \
+  grep -qxF 'user amg_watch reset on #<EMPREINTE_SHA256_SURVEILLANCE> resetkeys resetchannels -@all +info' "$REDIS_CONF"
+check "redis.conf : utilisateurs default, amg_api et amg_watch seulement" \
+  test "$(sed -n 's/^user \([^ ]*\).*/\1/p' "$REDIS_CONF" | tr '\n' ' ')" = 'default amg_api amg_watch '
 
 while read -r n; do passed=$((passed + n)); done <"$T/passed"
 printf 'tests des scripts du serveur : %d réussis, %d en échec\n' "$passed" "$failures"

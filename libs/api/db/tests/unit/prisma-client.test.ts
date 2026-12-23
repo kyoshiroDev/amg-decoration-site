@@ -88,11 +88,19 @@ const LEAST_PRIVILEGED = {
   can_create: false,
   search_path: 'pg_catalog, pg_temp',
   journal_insert: false,
+  journal_select: false,
+  journal_any: false,
   beyond_journal: true,
 };
 
 /** Session du pool du journal : écrit le journal, rien d'autre. */
-const JOURNAL_SESSION = { ...LEAST_PRIVILEGED, journal_insert: true, beyond_journal: false };
+const JOURNAL_SESSION = {
+  ...LEAST_PRIVILEGED,
+  journal_insert: true,
+  journal_select: true,
+  journal_any: true,
+  beyond_journal: false,
+};
 
 /** Double d'une connexion : renvoie les lignes données et retient les requêtes reçues. */
 function fakeSession(rows: readonly unknown[]): SessionQueryable & { readonly queries: string[] } {
@@ -154,8 +162,18 @@ describe('assertLeastPrivilegedSession', () => {
     ['un chemin écrit autrement', { search_path: 'pg_catalog,pg_temp' }, 'chemin de recherche'],
     [
       'un rôle qui écrit le journal (réservé à son pool)',
-      { journal_insert: true },
+      { journal_insert: true, journal_any: true },
       'écriture du journal hors de son pool',
+    ],
+    [
+      'un rôle qui lit le journal (réservé à son pool, lot 4)',
+      { journal_select: true, journal_any: true },
+      'droit sur le journal hors de son pool',
+    ],
+    [
+      'un rôle qui a un droit de colonne sur le journal',
+      { journal_any: true },
+      'droit sur le journal hors de son pool',
     ],
   ])('refuse %s', async (_label, overrides, reason) => {
     const session = fakeSession([{ ...LEAST_PRIVILEGED, ...overrides }]);
@@ -192,6 +210,11 @@ describe('assertLeastPrivilegedSession', () => {
       'sans droit d’écriture du journal',
       { journal_insert: false },
       'écriture du journal impossible',
+    ],
+    [
+      'sans droit de lecture du journal',
+      { journal_select: false },
+      'lecture du journal impossible',
     ],
     ['avec des droits hors du journal', { beyond_journal: true }, 'droits hors du journal'],
     ['propriétaire des tables', { owns_objects: true }, 'propriétaire des tables'],

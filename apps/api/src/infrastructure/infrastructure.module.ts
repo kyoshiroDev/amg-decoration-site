@@ -1,4 +1,5 @@
-// Module global de l'infrastructure : magasin de sessions, anti-répétition et pool du journal,
+// Module global de l'infrastructure : magasin de sessions, anti-répétition, compteurs de
+// blocage, témoins d'appareil et pool du journal,
 // démarrés après l'amorçage et fermés à l'arrêt (SIGTERM, app.close()).
 import {
   Inject,
@@ -9,7 +10,16 @@ import {
   type OnApplicationShutdown,
 } from '@nestjs/common';
 import type { Infrastructure } from './infrastructure.js';
-import { JOURNAL_WRITER, ONCE_STORE, SESSION_STORE } from './tokens.js';
+import {
+  ACCOUNT_STORE_OVERRIDE,
+  ATTEMPT_STORE,
+  CLOCK,
+  DEVICE_STORE,
+  JOURNAL_BUDGET,
+  JOURNAL_WRITER,
+  ONCE_STORE,
+  SESSION_STORE,
+} from './tokens.js';
 
 const INFRASTRUCTURE = Symbol('INFRASTRUCTURE');
 
@@ -36,10 +46,24 @@ export class InfrastructureModule {
         { provide: INFRASTRUCTURE, useValue: infrastructure },
         { provide: SESSION_STORE, useValue: infrastructure.sessionStore },
         { provide: ONCE_STORE, useValue: infrastructure.onceStore },
+        { provide: ATTEMPT_STORE, useValue: infrastructure.attemptStore },
+        { provide: DEVICE_STORE, useValue: infrastructure.deviceStore },
+        { provide: ACCOUNT_STORE_OVERRIDE, useValue: infrastructure.accountStore },
+        { provide: CLOCK, useValue: infrastructure.now },
+        { provide: JOURNAL_BUDGET, useValue: infrastructure.journalBudget },
         { provide: JOURNAL_WRITER, useValue: infrastructure.journal },
         InfrastructureLifecycle,
       ],
-      exports: [SESSION_STORE, ONCE_STORE, JOURNAL_WRITER],
+      exports: [
+        SESSION_STORE,
+        ONCE_STORE,
+        ATTEMPT_STORE,
+        DEVICE_STORE,
+        ACCOUNT_STORE_OVERRIDE,
+        CLOCK,
+        JOURNAL_BUDGET,
+        JOURNAL_WRITER,
+      ],
     };
   }
 }

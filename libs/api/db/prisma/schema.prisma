@@ -48,9 +48,7 @@ model User {
   /// Argon2id (chaîne PHC). Null tant que le compte n'est pas activé, et après `reset-mfa`.
   passwordHash      String?    @map("password_hash") @db.VarChar(255)
   passwordChangedAt DateTime?  @map("password_changed_at") @db.Timestamptz(3)
-  /// Blocage progressif par compte (ADR-0023) : compteur d'échecs consécutifs et fin du blocage.
-  failedLoginCount  Int        @default(0) @map("failed_login_count")
-  lockedUntil       DateTime?  @map("locked_until") @db.Timestamptz(3)
+  /// Blocage progressif : dans Redis (ADR-0024, section 4), jamais en base.
   lastLoginAt       DateTime?  @map("last_login_at") @db.Timestamptz(3)
   createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -104,9 +102,9 @@ model ActivationToken {
   @@map("activation_tokens")
 }
 
-/// Facteur TOTP (un par utilisateur). Secret chiffré AES-256-GCM par l'API (clé `TOTP_KEY_FILE`,
-/// jamais en base) : vecteur d'initialisation de 12 octets, étiquette de 16 octets, version de clé
-/// pour la rotation.
+/// Facteur TOTP (un par utilisateur). Secret chiffré AES-256-GCM par l'API (clés versionnées
+/// `TOTP_KEYS_FILE`, jamais en base ; ADR-0024) : vecteur d'initialisation de 12 octets, étiquette de
+/// 16 octets, version de clé pour la rotation.
 model TotpFactor {
   userId           String    @id @map("user_id") @db.Uuid
   secretCiphertext Bytes     @map("secret_ciphertext") @db.ByteA
@@ -182,6 +180,8 @@ enum SecurityEventType {
   CSRF_REJECTED
   RATE_LIMITED
   NEW_DEVICE_ALERT
+  /// Ajoutée au lot 4 (ADR-0024), à la fin : l'ordre des valeurs initiales est contrôlé (roles.sql).
+  ACTIVATION_LINK_REVOKED
 
   @@map("security_event_type")
 }

@@ -176,18 +176,29 @@ AMG_IMAGE_GID=65532
 # est déjà ouverte à ce moment (deploy.sh attend le verrou avant de l'ouvrir), elle reste courte.
 AMG_MIGRATE_ONEOFF_WAIT=30
 
-# Secret des migrations ($1 = valeur de -v), admis pour le seul rôle `migrate` (amg_run) : exactement
-# <racine>/<env>/secrets/pg_migrator_password, fichier régulier (ni lien, ni composant lien), mode
+# Secrets de l'API montés par les commandes de comptes (rôle `cli`, account.sh ; ADR-0024, section 8).
+AMG_CLI_SECRETS='pg_app_password pg_journal_password redis_api_password totp_keys recovery_pepper'
+
+# Secret ($1 = valeur de -v) admis pour deux rôles d'amg_run seulement : `migrate` (le seul
+# pg_migrator_password) et `cli` (les seuls AMG_CLI_SECRETS, jamais celui des migrations). Exactement
+# <racine>/<env>/secrets/<nom>, fichier régulier (ni lien, ni composant lien), mode
 # exactement 640 ou 440 et groupe AMG_IMAGE_GID (l'utilisateur de l'image), monté en
-# lecture seule sur /run/secrets/pg_migrator_password. Aucun autre fichier de secrets/ n'est jamais
+# lecture seule sur /run/secrets/<nom>. Aucun autre fichier de secrets/ n'est jamais
 # monté par un ponctuel. AMG_RUN_ROLE et AMG_RUN_ENV sont posés par amg_run (portée dynamique).
 amg_run_secret_ok() {
-  local v=$1 root=${AMG_ROOT:-/opt/amg} want mode
-  [ "${AMG_RUN_ROLE:-}" = migrate ] || return 1
+  local v=$1 root=${AMG_ROOT:-/opt/amg} name want mode
+  name=${v##*/}
+  name=${name%:ro}
+  [[ "$name" =~ ^[a-z_]+$ ]] || return 1
+  case "${AMG_RUN_ROLE:-}" in
+    migrate) [ "$name" = pg_migrator_password ] || return 1 ;;
+    cli) [[ " $AMG_CLI_SECRETS " == *" $name "* ]] || return 1 ;;
+    *) return 1 ;;
+  esac
   case "${AMG_RUN_ENV:-}" in prod | staging) ;; *) return 1 ;; esac
-  want=$root/$AMG_RUN_ENV/secrets/pg_migrator_password
+  want=$root/$AMG_RUN_ENV/secrets/$name
   amg_clean_path "$want" || return 1
-  [ "$v" = "$want:/run/secrets/pg_migrator_password:ro" ] || return 1
+  [ "$v" = "$want:/run/secrets/$name:ro" ] || return 1
   [ -f "$want" ] && [ ! -L "$want" ] && [ "$(readlink -f -- "$want")" = "$want" ] || return 1
   mode=$(stat -c '%a %g' -- "$want") || return 1
   [ "$mode" = "640 $AMG_IMAGE_GID" ] || [ "$mode" = "440 $AMG_IMAGE_GID" ]
@@ -223,12 +234,14 @@ amg_run_value_ok() {
       IFS=: read -r src dst mode <<<"$v"
       [[ "$v" =~ ^[^:]+:[^:]+(:ro)?$ ]] && amg_run_source_ok "$src" && amg_clean_path "$dst"
       ;;
-    # Réseau de données du projet (Postgres, interne, sans sortie) : rôle `migrate` seulement.
+    # Réseau de données du projet (Postgres, interne, sans sortie) : rôles `migrate` et `cli` seulement.
     --network)
       [ "$v" = none ] || [ "$v" = bridge ] \
-        || { [ "${AMG_RUN_ROLE:-}" = migrate ] && [[ "${AMG_RUN_ENV:-}" =~ ^(prod|staging)$ ]] \
+        || { [[ "${AMG_RUN_ROLE:-}" =~ ^(migrate|cli)$ ]] && [[ "${AMG_RUN_ENV:-}" =~ ^(prod|staging)$ ]] \
           && [ "$v" = "amg-${AMG_RUN_ENV}_data" ]; }
       ;;
+    # Rien de la sortie d'une commande de comptes (lien, code) n'est gardé par Docker.
+    --log-driver) [ "${AMG_RUN_ROLE:-}" = cli ] && [ "$v" = none ] ;;
     --name) [[ "$v" =~ ^amg-[a-z0-9-]{1,50}$ ]] ;;
     --entrypoint) [[ "$v" =~ ^/?[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$ && "/$v/" != */../* ]] ;;
     -w) [ "$v" = / ] || amg_clean_path "$v" ;;
@@ -253,13 +266,16 @@ AMG_RUN_CAPS='DAC_READ_SEARCH'
 # --volumes-from, --ipc, --uts, --runtime, --restart, --device, --security-opt autre que
 # no-new-privileges, --cap-add hors AMG_RUN_CAPS, options courtes groupées…). Une option qui attend
 # une valeur et n'en a pas est refusée (elle ne peut pas « avaler » l'option suivante).
-#   sans valeur : --read-only, -i
+#   sans valeur : --read-only, -i ; -t pour le seul rôle `cli`
 #   une valeur  : --env-file, -e, --hostname, --cpus, --pids-limit, --cap-drop, --cap-add,
-#                 --security-opt, --tmpfs, -v, --network, --name, --entrypoint, -w, --user
+#                 --security-opt, --tmpfs, -v, --network, --name, --entrypoint, -w, --user ;
+#                 --log-driver (none) pour le seul rôle `cli`
 # Règles propres au rôle `migrate` (deploy.sh, fenêtre de migration), et à lui seul : réseau de
 # données du projet (--network amg-<env>_data) et montage du seul secret des migrations
 # (amg_run_secret_ok). Espace de PID propre dans tous les cas (--pid refusé) : le mot de passe que
 # le CLI Prisma passe en argument au moteur de schéma n'est visible d'aucun autre conteneur.
+# Règles propres au rôle `cli` (account.sh, commandes de comptes de l'exploitant) : réseau de données,
+# terminal (-t), journal Docker `none` OBLIGATOIRE, montage des seuls secrets AMG_CLI_SECRETS.
 # Avant le lancement : plafond commun en place (amg_all_slices_problems), image épinglée par digest
 # et sans label Traefik (image_labels_safe). Les valeurs imposées sont placées APRÈS celles de
 # l'appelant (pour docker, la dernière valeur d'une option l'emporte).
@@ -279,8 +295,13 @@ amg_run() {
         opts+=("$opt")
         shift
         ;;
+      -t)
+        [ "$role" = cli ] || { echo "amg_run : -t réservé au rôle cli" >&2; return 2; }
+        opts+=("$opt")
+        shift
+        ;;
       --env-file | -e | --hostname | --cpus | --pids-limit | --cap-drop | --cap-add | --security-opt \
-        | --tmpfs | -v | --network | --name | --entrypoint | -w | --user)
+        | --tmpfs | -v | --network | --name | --entrypoint | -w | --user | --log-driver)
         if [ "$#" -lt 2 ] || [ "$2" = -- ]; then
           echo "amg_run : valeur manquante pour $opt" >&2
           return 2
@@ -297,6 +318,10 @@ amg_run() {
   done
   [ "${1:-}" = -- ] && [ "$#" -ge 2 ] || { echo "amg_run : « -- <image> » manquant" >&2; return 2; }
   shift
+  if [ "$role" = cli ] && [[ " ${opts[*]} " != *' --log-driver none '* ]]; then
+    echo "amg_run : rôle cli sans --log-driver none" >&2
+    return 2
+  fi
   image=$1
   [[ "$image" =~ ^[a-z0-9][a-z0-9._/-]{0,200}(:[A-Za-z0-9._-]{1,128})?@sha256:[0-9a-f]{64}$ ]] \
     || { echo "amg_run : image non épinglée par digest : $image" >&2; return 2; }
@@ -326,6 +351,41 @@ AMG_PG_ADMIN_OPTIONS='-c search_path=pg_catalog,pg_temp'
 # deploy.sh (avant et après chaque fenêtre), watch.sh, restore-gate.sh et restore-test.sh.
 AMG_JOURNAL_CHECK_FUNCTION='amg_guard.security_events_settled_violation()'
 AMG_JOURNAL_CHECK_SQL="select $AMG_JOURNAL_CHECK_FUNCTION"
+
+# Empreinte du journal de sécurité (EXPLOITATION.md §11, ADR-0024 section 9) : « nombre de lignes,
+# dernier identifiant, md5 ». $1 facultatif : dernier identifiant pris en compte. À jouer sous
+# amg_journal (jamais sous amg), instruction après instruction : psql -X -q -At lit la sortie sur son
+# entrée (avec -c, un seul message, le délai allongé ne vaudrait pas pour la requête).
+#   - mémoire bornée : md5 de chaque ligne, puis un md5 par mois civil (UTC) de leurs agrégats
+#     ordonnés, puis le md5 des mois ; OFFSET 0 calcule les md5 avant le tri, qui ne porte que sur eux ;
+#   - format('%s', ligne) passe par les fonctions de sortie des types, jamais par une conversion ;
+#     fuseau et format de date fixés : le résultat ne dépend pas des réglages de la session ;
+#   - statement_timeout du rôle (5 s) allongé pour cette session seulement.
+amg_journal_fingerprint_sql() {
+  local last_id=${1:-ffffffff-ffff-ffff-ffff-ffffffffffff}
+  [[ "$last_id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || {
+    echo "identifiant d'événement mal formé" >&2
+    return 1
+  }
+  cat <<SQL
+SET statement_timeout = '30min';
+SET TimeZone = 'UTC';
+SET DateStyle = 'ISO, YMD';
+SELECT pg_catalog.concat(
+         coalesce(pg_catalog.sum(m.n), 0), ' ',
+         (SELECT e.id FROM public.security_events e WHERE e.id <= '$last_id'::uuid
+           ORDER BY e.id DESC LIMIT 1), ' ',
+         pg_catalog.md5(pg_catalog.string_agg(m.h, '' ORDER BY m.month)))
+  FROM (SELECT r.month, pg_catalog.count(*) AS n,
+               pg_catalog.md5(pg_catalog.string_agg(r.h, '' ORDER BY r.id)) AS h
+          FROM (SELECT pg_catalog.date_trunc('month', e.occurred_at, 'UTC') AS month, e.id,
+                       pg_catalog.md5(pg_catalog.format('%s', e)) AS h
+                  FROM public.security_events e
+                 WHERE e.id <= '$last_id'::uuid
+                OFFSET 0) AS r
+         GROUP BY r.month) AS m;
+SQL
+}
 
 # Hôtes autorisés par environnement (domaine public du site, ADR-0020).
 amg_allowed_hosts() {
@@ -393,6 +453,28 @@ amg_traefik_rule_problems() {
 # public ET d'un type de la liste blanche (ceux que créent les migrations : tables, données,
 # séquences, valeurs par défaut, contraintes, index, déclencheurs, types, fonctions, droits,
 # commentaires), sinon refus (code 1) dès `list` : la liste n'est pas utilisable.
+# Droits d'amg_app sur le journal attendus d'une base restaurée selon les migrations qu'elle a
+# appliquées (ADR-0024, section 10) : avant 20261127120000_journal_role, « INSERT,SELECT » ; après
+# lui et avant …_journal_app_read_revoke, « SELECT » ; après le retrait de la lecture, aucun droit
+# (« »). $1 : rôle du journal appliqué (t|f), $2 : lecture retirée (t|f), $3 : droits lus (liste
+# triée, séparée par des virgules). Rend 0 si conforme ; sinon affiche l'état attendu et rend 1
+# (retrait de la lecture sans rôle du journal compris : état impossible).
+amg_app_journal_rights_ok() {
+  local expected
+  case "$1/$2" in
+    f/f) expected='INSERT,SELECT' ;;
+    t/f) expected='SELECT' ;;
+    t/t) expected='' ;;
+    *)
+      printf 'migrations incohérentes (lecture retirée sans rôle du journal)\n'
+      return 1
+      ;;
+  esac
+  [ "$3" = "$expected" ] && return 0
+  printf 'attendu « %s »\n' "$expected"
+  return 1
+}
+
 amg_restore_list_filter() {
   local line body status=0
   local entry_re='^[0-9]+; [0-9]+ [0-9]+ (.+)$'

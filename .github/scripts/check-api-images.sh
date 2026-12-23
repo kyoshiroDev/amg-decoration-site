@@ -9,7 +9,8 @@
 #     lecture seule, aucune capacité, 192 Mio), rejeu sans effet, journal conforme ; puis la base
 #     migrée passe le filtre de restauration ; puis l'API sous amg_app et amg_journal, sur Redis
 #     (utilisateur ACL de l'API), avec les contraintes de production : saine, /api/health en 200,
-#     404 et 401 génériques, HSTS posé (200, 404 et 401), drainage effectif.
+#     404 et 401 génériques, HSTS posé (200, 404 et 401), drainage effectif ;
+#   - commandes de comptes (cli.js) : présentes dans l'image, refusées sans terminal (code 2).
 # Variables : API_IMAGE_REF, MIGRATE_IMAGE_REF (image:tag chargées localement), PG_CONTAINER (id du
 # service postgres), PG_DB (base du service), REDIS_CONTAINER (id du service redis).
 set -Eeuo pipefail
@@ -48,7 +49,7 @@ if grep -E '(^|/)node_modules/(prisma|effect|@prisma/(config|dev|engines|studio-
   head -n 5 "$WORK/forbidden" >&2
   fail "image de l'API : CLI Prisma, effect ou .bin présents"
 fi
-for present in app/apps/api/dist/main.js app/apps/api/dist/healthcheck.js \
+for present in app/apps/api/dist/main.js app/apps/api/dist/healthcheck.js app/apps/api/dist/cli.js \
   app/libs/api/db/dist/generated/prisma/client.js app/node_modules/@prisma/client/package.json \
   app/node_modules/@prisma/adapter-pg/package.json; do
   grep -qx "$present" "$WORK/api.files" || fail "image de l'API : $present absent"
@@ -56,6 +57,14 @@ done
 # ioredis est imbriqué par npm sous apps/api/node_modules (pair ioredis 5 d'unstorage, site) : il
 # doit être dans l'image, à l'un ou l'autre emplacement (check-deps.mjs l'a déjà exigé au build).
 grep -qxE 'app/(apps/api/)?node_modules/ioredis/package.json' "$WORK/api.files" || fail "image de l'API : ioredis absent"
+# Argon2id : binaire N-API de la plateforme (dépendance optionnelle, donc hors de check-deps.mjs) et
+# liste des mots de passe compromis avec sa licence. L'API calcule une empreinte et vérifie la liste
+# au démarrage : son passage à l'état sain, plus bas, éprouve les deux dans l'image distroless.
+grep -qE '^app/node_modules/@node-rs/argon2-linux-(x64|arm64)-gnu/argon2\..*\.node$' "$WORK/api.files" \
+  || fail "image de l'API : binaire Argon2id absent"
+for present in app/apps/api/assets/common-passwords.txt app/apps/api/assets/common-passwords.LICENSE; do
+  grep -qx "$present" "$WORK/api.files" || fail "image de l'API : $present absent"
+done
 # Script de contrôle monté pendant la construction seulement (RUN --mount), jamais dans l'image.
 ! grep -qxE 'tmp/check-deps\.mjs/?' "$WORK/api.files" || fail "image de l'API : tmp/check-deps.mjs présent"
 [ "$(docker image inspect -f '{{.Config.User}}' "$API_IMAGE_REF")" = 65532:65532 ] || fail "image de l'API : utilisateur non 65532"
@@ -94,9 +103,12 @@ printf '%s' dev-only-amg-app-password-not-secret >"$WORK/pg_app_password"
 printf '%s' dev-only-amg-journal-password-public >"$WORK/pg_journal_password"
 # Utilisateur ACL Redis de l'API (mot de passe public de ce service jetable), environnement staging.
 printf '%s' ci-only-redis-password-public-0123456789 >"$WORK/redis_password"
+# Clés de l'authentification (lot 4) : valeurs PUBLIQUES de ce service jetable, au format du serveur.
+printf '%s' 1:REREREREREREREREREREREREREREREREREREREREREQ >"$WORK/totp_keys"
+printf '%s' VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU >"$WORK/recovery_pepper"
 .github/scripts/redis-acl-ci.sh "$REDIS_CONTAINER" staging amg_api "$(cat "$WORK/redis_password")"
 # Comme sur le serveur : propriétaire le compte courant, groupe 65532 (utilisateur des images), 640.
-SECRETS=("$WORK/pg_migrator_password" "$WORK/pg_app_password" "$WORK/pg_journal_password" "$WORK/redis_password")
+SECRETS=("$WORK/pg_migrator_password" "$WORK/pg_app_password" "$WORK/pg_journal_password" "$WORK/redis_password" "$WORK/totp_keys" "$WORK/recovery_pepper")
 sudo chown "$(id -u):65532" "${SECRETS[@]}"
 chmod 640 "${SECRETS[@]}"
 migrate() {
@@ -145,8 +157,10 @@ if timeout 60 docker run --rm --network host --read-only --tmpfs /tmp:size=8m,mo
   -e TRUSTED_PROXY=127.0.0.1 \
   -e REDIS_HOST=127.0.0.1 -e REDIS_PORT=6379 -e REDIS_USER=amg_api \
   -e REDIS_PASSWORD_FILE=/run/secrets/redis_password \
+  -e TOTP_KEYS_FILE=/run/secrets/totp_keys -e RECOVERY_PEPPER_FILE=/run/secrets/recovery_pepper \
   -v "$WORK/pg_rogue_password:/run/secrets/pg_rogue_password:ro" \
   -v "$WORK/pg_journal_password:/run/secrets/pg_journal_password:ro" \
+  -v "$WORK/totp_keys:/run/secrets/totp_keys:ro" -v "$WORK/recovery_pepper:/run/secrets/recovery_pepper:ro" \
   -v "$WORK/redis_password:/run/secrets/redis_password:ro" "$API_IMAGE_REF" >"$WORK/refused.log" 2>&1; then
   fail "API : démarrée sous un rôle non conforme"
 else
@@ -160,6 +174,18 @@ grep -q 'Rôle de base de données non conforme, démarrage refusé' "$WORK/refu
 grep -q 'membre d’un autre rôle' "$WORK/refused.log" || fail "API : refus sans la raison attendue"
 ! grep -qE 'amg_ci_rogue|amg_journal|amg_app|127\.0\.0\.1' "$WORK/refused.log" || fail "API : le refus cite un rôle ou un hôte"
 
+echo "== commandes de comptes : refus sans terminal"
+# Ni -i ni -t : cli.js doit exister et se charger dans l'image, puis sortir en 2 (saisie impossible)
+# avant de lire la configuration, sans rien afficher d'autre que le refus (ADR-0024, section 8).
+code=0
+timeout 60 docker run --rm --network none --read-only --tmpfs /tmp:size=8m,mode=1777,noexec,nosuid,nodev \
+  --cap-drop ALL --security-opt no-new-privileges:true --memory 192m --memory-swap 192m \
+  --pids-limit 64 --user 65532:65532 "$API_IMAGE_REF" apps/api/dist/cli.js rotate-totp-key \
+  </dev/null >"$WORK/cli.log" 2>&1 || code=$?
+cat "$WORK/cli.log"
+[ "$code" -eq 2 ] || fail "commandes de comptes : sortie $code sans terminal (2 attendue)"
+grep -q '^Terminal interactif exigé' "$WORK/cli.log" || fail "commandes de comptes : refus sans le message attendu"
+
 echo "== API (amg_app, amg_journal, Redis, contraintes de production)"
 docker run -d --name "$API_CONTAINER" --network host --read-only --tmpfs /tmp:size=8m,mode=1777,noexec,nosuid,nodev \
   --cap-drop ALL --security-opt no-new-privileges:true --memory 160m --memory-swap 160m \
@@ -172,8 +198,10 @@ docker run -d --name "$API_CONTAINER" --network host --read-only --tmpfs /tmp:si
   -e TRUSTED_PROXY=127.0.0.1 \
   -e REDIS_HOST=127.0.0.1 -e REDIS_PORT=6379 -e REDIS_USER=amg_api \
   -e REDIS_PASSWORD_FILE=/run/secrets/redis_password \
+  -e TOTP_KEYS_FILE=/run/secrets/totp_keys -e RECOVERY_PEPPER_FILE=/run/secrets/recovery_pepper \
   -v "$WORK/pg_app_password:/run/secrets/pg_app_password:ro" \
   -v "$WORK/pg_journal_password:/run/secrets/pg_journal_password:ro" \
+  -v "$WORK/totp_keys:/run/secrets/totp_keys:ro" -v "$WORK/recovery_pepper:/run/secrets/recovery_pepper:ro" \
   -v "$WORK/redis_password:/run/secrets/redis_password:ro" "$API_IMAGE_REF" >/dev/null
 health() { docker inspect -f '{{.State.Health.Status}}' "$API_CONTAINER"; }
 for _ in $(seq 60); do [ "$(health)" = healthy ] && break; sleep 1; done

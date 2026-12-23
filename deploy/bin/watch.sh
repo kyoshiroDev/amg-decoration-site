@@ -14,6 +14,10 @@
 #   - le journal de sécurité de la base est conforme (amg_guard.security_events_settled_violation() NULL,
 #     EXPLOITATION.md §11), dès que roles.sql a été joué, et amg_migrator n'a pas LOGIN hors d'une
 #     fenêtre (verrou de l'environnement libre) ;
+#   - le journal de sécurité ne grossit pas anormalement : 2 000 insertions au plus en 24 h, 512 Mio
+#     au plus, index compris (ADR-0024, section 9 ; statistiques et catalogues, jamais la table) ;
+#   - la mémoire de Redis (used_memory) ne dépasse pas 70 % de maxmemory (ADR-0024, section 4), lue
+#     par INFO sous l'utilisateur ACL amg_watch, qui n'a aucune autre commande ni aucune clé ;
 #   - les adresses publiques listées répondent le code attendu (Traefik → réseau d'entrée → site) ;
 #   - l'espace disque et les inodes de la racine et du dossier Docker restent sous le seuil ;
 #   - les slices AMG (amg.slice : plafond commun de tout AMG, 3 800 Mio ; amg-prod.slice ;
@@ -46,6 +50,7 @@
 #                                                          Traefik partagé, docker ps --format '{{.Names}}')
 #   WATCH_URLS=https://exemple.fr/healthz=200 https://staging.exemple.fr/healthz=200   (facultatif)
 # Identifiants de la préproduction (basic auth) : /opt/amg/secrets/watch.netrc (600, format netrc).
+# Mot de passe Redis d'amg_watch : /opt/amg/<env>/secrets/redis_watch_password (600).
 set -euo pipefail
 
 AMG_ROOT=${AMG_ROOT:-/opt/amg}
@@ -55,6 +60,10 @@ WATCH_ENV=$AMG_ROOT/secrets/watch.env
 WATCH_NETRC=$AMG_ROOT/secrets/watch.netrc
 RESTARTS_STATE=$AMG_ROOT/logs/.watch-restarts # « id nombre_de_redémarrages » du passage précédent
 OOM_STATE=$AMG_ROOT/logs/.watch-oom           # compteur oom_kill de la slice au passage précédent
+JOURNAL_STATE=$AMG_ROOT/logs/.watch-journal   # suffixe -<env> : relevés « heure identité insertions »
+JOURNAL_INSERTS_MAX=2000                      # insertions dans le journal de sécurité en 24 h
+JOURNAL_SIZE_MAX_MIB=512                      # taille du journal, index compris
+REDIS_MAX_PCT=70                              # used_memory, en % de maxmemory
 SLICE_CGROUP=$(amg_slice_cgroup "$AMG_SLICE")
 ENVIRONMENTS=(prod staging)
 
@@ -300,6 +309,7 @@ check_environment() { # $1 prod|staging
     [ "$healthy" -ge 1 ] || problem "$env_name/$service : aucun conteneur en marche et sain"
   done
   check_journal "$env_name" "$project" "${services[@]}"
+  check_redis_memory "$env_name" "$project" "${services[@]}"
 }
 
 # Journal de sécurité de la base (EXPLOITATION.md §11) : amg_guard.security_events_settled_violation()
@@ -329,6 +339,7 @@ check_journal() { # $1 env, $2 projet, $3… services attendus
   if [ "$login" = t ] && flock -n "$(amg_env_lock "$env_name")" true; then
     problem "$env_name : INCIDENT : amg_migrator a LOGIN hors de toute fenêtre de migration (la refermer, EXPLOITATION.md §11)"
   fi
+  check_journal_volume "$env_name" "$pg"
   present=$(watch_psql "$pg" "select pg_catalog.concat(pg_catalog.to_regprocedure('amg_guard.security_events_violation()') is not null, ' ', pg_catalog.to_regprocedure('$AMG_JOURNAL_CHECK_FUNCTION') is not null)") \
     || present=erreur
   case "$present" in
@@ -350,6 +361,88 @@ check_journal() { # $1 env, $2 projet, $3… services attendus
     problem "$env_name : vérification du journal de sécurité en échec"
   elif [ -n "$violation" ]; then
     problem "$env_name : JOURNAL DE SÉCURITÉ NON CONFORME : $(tr '\n' ' ' <<<"$violation" | cut -c1-300)"
+  fi
+}
+
+# Volume du journal de sécurité, dans le budget de 2 Gio par an (ADR-0024, section 9). Le compteur
+# n_tup_ins est comparé à un relevé d'environ 24 h, gardé dans le fichier d'état (un relevé par
+# heure). Compteur plus petit que le dernier relevé (redémarrage après un arrêt brutal,
+# pg_stat_reset), base ou table différente (restauration : ses insertions comptent toutes les lignes
+# reprises) : nouvelle base de comparaison, sans alerte.
+check_journal_volume() { # $1 env, $2 conteneur postgres
+  local env_name=$1 row id inserts bytes now state=$JOURNAL_STATE-$1
+  local t i n base='' last_t='' last_id='' last_n='' kept=''
+  row=$(watch_psql "$2" "select pg_catalog.concat(d.oid, '-', s.relid, ' ', s.n_tup_ins, ' ', pg_catalog.pg_total_relation_size(s.relid)) from pg_catalog.pg_stat_user_tables s, pg_catalog.pg_database d where s.schemaname OPERATOR(pg_catalog.=) 'public' and s.relname OPERATOR(pg_catalog.=) 'security_events' and d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()") || {
+    problem "$env_name : volume du journal de sécurité illisible (postgres injoignable ?)"
+    return 0
+  }
+  [ -n "$row" ] || return 0 # table absente : base pas encore migrée
+  read -r id inserts bytes <<<"$row"
+  [[ "$id" =~ ^[0-9]+-[0-9]+$ && "$inserts" =~ ^[0-9]{1,18}$ && "$bytes" =~ ^[0-9]{1,18}$ ]] || {
+    problem "$env_name : volume du journal de sécurité illisible (réponse inattendue)"
+    return 0
+  }
+  [ "$bytes" -le $((JOURNAL_SIZE_MAX_MIB * AMG_MIB)) ] \
+    || problem "$env_name : journal de sécurité de $((bytes / AMG_MIB)) Mio (seuil $JOURNAL_SIZE_MAX_MIB Mio, EXPLOITATION.md §6)"
+  now=$(date +%s)
+  while read -r t i n; do
+    [[ "$t" =~ ^[0-9]{1,12}$ && "$i" =~ ^[0-9]+-[0-9]+$ && "$n" =~ ^[0-9]{1,18}$ ]] || continue
+    [ "$t" -le "$now" ] || continue # horloge reculée : relevé inutilisable
+    # Relevé de plus de 24 h : seul le plus récent d'entre eux sert de base.
+    if [ $((now - t)) -ge 86400 ]; then kept=''; base=$n; else base=${base:-$n}; fi
+    kept+="$t $i $n"$'\n'
+    last_t=$t last_id=$i last_n=$n
+  done < <(cat "$state" 2>/dev/null)
+  if [ -z "$last_n" ] || [ "$id" != "$last_id" ] || [ "$inserts" -lt "$last_n" ]; then
+    kept="$now $id $inserts"$'\n'
+  else
+    [ $((inserts - base)) -le "$JOURNAL_INSERTS_MAX" ] \
+      || problem "$env_name : $((inserts - base)) événements de sécurité écrits en 24 h (seuil $JOURNAL_INSERTS_MAX) : attaque ou boucle possible (EXPLOITATION.md §6)"
+    [ $((now - last_t)) -lt 3600 ] || kept+="$now $id $inserts"$'\n'
+  fi
+  printf '%s' "$kept" >"$state.tmp" && mv "$state.tmp" "$state"
+}
+
+# INFO memory sous amg_watch. Le mot de passe passe par l'entrée standard, du fichier au shell du
+# conteneur, puis à redis-cli par son environnement : jamais dans les arguments d'un processus, ni
+# dans la requête faite au démon Docker. Fonction éprouvée sur l'image du serveur, avec le modèle
+# redis.conf.example, par deploy/ci/check-redis-conf.sh (qui l'extrait d'ici).
+redis_memory_info() { # $1 conteneur redis, $2 fichier du mot de passe
+  # shellcheck disable=SC2016 # développé par le shell du conteneur
+  timeout 30 docker exec -i "$1" /bin/sh -c \
+    'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec redis-cli -h 127.0.0.1 --user amg_watch info memory' \
+    <"$2" 2>/dev/null | tr -d '\r'
+}
+
+# Mémoire de Redis (ADR-0024, section 4) : plein, il refuse les écritures (noeviction) et l'API
+# répond 503. Toute lecture impossible alerte. Secret absent : alerte si l'API est activée, simple
+# note sinon (Redis inutilisé, même règle que la garde du journal).
+check_redis_memory() { # $1 env, $2 projet, $3… services attendus
+  local env_name=$1 secret=$AMG_ROOT/$1/secrets/redis_watch_password api=0 s redis info used max
+  local -a filters=(--filter "label=com.docker.compose.project=$2"
+    --filter label=com.docker.compose.service=redis --filter status=running)
+  shift 2
+  for s in "$@"; do [ "$s" = api ] && api=1; done
+  redis=$(docker ps -q "${filters[@]}" | head -n 1)
+  [ -n "$redis" ] || return 0 # absence de redis déjà signalée par le contrôle des services
+  [ -z "$(docker ps -q "${filters[@]}" --filter health=starting)" ] || return 0 # démarrage déjà noté
+  if ! [ -r "$secret" ] || ! [ -s "$secret" ]; then
+    if [ "$api" = 1 ]; then
+      problem "$env_name : mémoire de Redis non surveillée : $secret absent, vide ou illisible (EXPLOITATION.md §11)"
+    else
+      notes+=("$env_name : mémoire de Redis non surveillée ($secret absent, API non activée)")
+    fi
+    return 0
+  fi
+  info=$(redis_memory_info "$redis" "$secret") || info=''
+  used=$(sed -n 's/^used_memory://p' <<<"$info")
+  max=$(sed -n 's/^maxmemory://p' <<<"$info")
+  if ! [[ "$used" =~ ^[0-9]{1,15}$ && "$max" =~ ^[0-9]{1,15}$ ]]; then
+    problem "$env_name : mémoire de Redis illisible (Redis injoignable, utilisateur amg_watch absent de redis.conf ou mot de passe faux, EXPLOITATION.md §11)"
+  elif [ "$max" -eq 0 ]; then
+    problem "$env_name : Redis sans maxmemory : aucun plafond avant la limite du conteneur (redis.conf, EXPLOITATION.md §11)"
+  elif [ $((used * 100)) -gt $((max * REDIS_MAX_PCT)) ]; then
+    problem "$env_name : Redis utilise $((used / AMG_MIB)) Mio sur $((max / AMG_MIB)) Mio (seuil $REDIS_MAX_PCT % de maxmemory) : attaque répartie possible, l'API répondra 503 une fois Redis plein (EXPLOITATION.md §6)"
   fi
 }
 

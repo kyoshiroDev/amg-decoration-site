@@ -21,6 +21,10 @@ export const TEST_ENV: EnvSource = Object.freeze({
   REDIS_PORT: '1',
   REDIS_USER: 'amg_api',
   REDIS_PASSWORD: 'mot-de-passe-redis-de-test-sans-serveur-0123',
+  // Clés PUBLIQUES de test (octets répétés), jamais utilisées ailleurs : deux versions TOTP.
+  TOTP_KEYS:
+    '1:ERERERERERERERERERERERERERERERERERERERERERE,2:IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI',
+  RECOVERY_PEPPER: 'MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM',
 });
 
 /** Hôtes servis par la configuration de test (en-tête `Host`). */

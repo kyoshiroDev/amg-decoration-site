@@ -40,6 +40,7 @@ RUN npm run generate -w @amg/api-db \
  && npm run build -w @amg/api-db \
  && npm run build -w @amg/api \
  && test -f apps/api/dist/main.js && test -f apps/api/dist/healthcheck.js \
+ && test -f apps/api/dist/cli.js \
  && test -f libs/api/db/dist/generated/prisma/client.js
 
 # Étape 3 : dépendances de production de l'API, sans scripts d'installation. Le CLI `prisma` est un
@@ -160,6 +161,8 @@ COPY --from=build /app/libs/api/db/package.json libs/api/db/
 COPY --from=build /app/libs/api/db/dist libs/api/db/dist
 COPY --from=build /app/apps/api/package.json apps/api/
 COPY --from=build /app/apps/api/dist apps/api/dist
+# Liste hors ligne des mots de passe compromis (ADR-0024), vérifiée par son empreinte au démarrage.
+COPY apps/api/assets/common-passwords.txt apps/api/assets/common-passwords.LICENSE apps/api/assets/
 # Même contrôle sur l'arborescence finale (sans shell : forme exec, script monté, absent de l'image).
 RUN --mount=type=bind,from=prod-deps,source=/tmp/check-deps.mjs,target=/tmp/check-deps.mjs \
     ["/nodejs/bin/node", "/tmp/check-deps.mjs", "apps/api", "libs/api/db", "libs/shared/schemas"]

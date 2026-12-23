@@ -34,6 +34,8 @@ export const currentSessionResponseSchema = z.strictObject({
   /** Échéance d'inactivité (prolongée à chaque requête), puis échéance absolue. */
   idleExpiresAt: isoDate,
   absoluteExpiresAt: isoDate,
+  /** Fin de la fenêtre des opérations sensibles ; passée : ré-authentification demandée. */
+  recentAuthUntil: isoDate,
   csrfToken: csrfTokenSchema,
 });
 export type CurrentSessionResponse = z.infer<typeof currentSessionResponseSchema>;

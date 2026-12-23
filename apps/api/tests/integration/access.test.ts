@@ -14,6 +14,7 @@ import type { SessionStore } from '../../src/session/session.types.js';
 import { createTestApp } from '../http/app.js';
 import { HOSTS, PREFIXES, readHeaders, writeHeaders } from '../http/support.js';
 import { integrationConfig } from '../support/integration-env.js';
+import { createSessionIn } from '../support/session-store-contract.js';
 
 describe('API sur Redis et PostgreSQL réels', () => {
   let app: NestFastifyApplication;
@@ -42,7 +43,7 @@ describe('API sur Redis et PostgreSQL réels', () => {
     'session %s : lecture, puis déconnexion journalisée par le pool du journal',
     async (audience) => {
       const userId = randomUUID();
-      const { token } = await store.create({
+      const { token } = await createSessionIn(store, {
         userId,
         audience,
         stage: 'AUTHENTICATED',
@@ -78,7 +79,7 @@ describe('API sur Redis et PostgreSQL réels', () => {
 
   it('cookie client sur l’hôte admin : refusé et journalisé', async () => {
     const userId = randomUUID();
-    const { token } = await store.create({
+    const { token } = await createSessionIn(store, {
       userId,
       audience: 'CLIENT',
       stage: 'AUTHENTICATED',

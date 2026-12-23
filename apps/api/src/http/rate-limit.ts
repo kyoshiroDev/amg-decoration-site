@@ -4,11 +4,11 @@
 // et une route inconnue). Aucun en-tête `X-RateLimit-*` ; 429 générique avec `Retry-After`.
 // Compteur indisponible (Redis en panne) : 503, jamais de passage sans limite.
 //
-// Aides du lot 4 (routes d'authentification) : `createKeyedLimiter` et `rateLimitKeys` (IP et compte
-// visé, compte seul, IP seule ; l'email normalisé n'apparaît que haché dans Redis).
-import { createHash } from 'node:crypto';
+// Routes d'authentification (ADR-0024, section 4) : `createKeyedLimiter` et les limiteurs de
+// `AUTH_RATE_LIMITS`, IPv6 groupées par /56 (allocation résidentielle) et par /48 (entreprise). Ils ne
+// dépendent jamais de l'existence du compte.
+import { isIPv6 } from 'node:net';
 import rateLimit, { normalizeIP } from '@fastify/rate-limit';
-import { emailSchema } from '@amg/shared-schemas';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Redis } from 'ioredis';
 import { clientIp } from './client-info.js';
@@ -21,6 +21,28 @@ export const GLOBAL_RATE_LIMIT = Object.freeze({ max: 300, timeWindowMs: 60_000 
 export const RATE_LIMIT_EXEMPT_ROUTES: readonly string[] = ['/api/health'];
 
 const IPV6_SUBNET = 64;
+
+/** Groupage IPv6 des limiteurs et compteurs d'authentification. */
+export const AUTH_IPV6_PREFIX = 56;
+export const AUTH_IPV6_NET_PREFIX = 48;
+
+const AUTH_WINDOW_MS = 15 * 60_000;
+
+/** Limiteurs à fenêtre fixe des routes d'authentification (toute requête comptée). */
+export const AUTH_RATE_LIMITS = Object.freeze({
+  loginIp: { name: 'login-ip', max: 30, timeWindowMs: AUTH_WINDOW_MS },
+  loginNet: { name: 'login-net', max: 120, timeWindowMs: AUTH_WINDOW_MS },
+  mfaIp: { name: 'mfa-ip', max: 30, timeWindowMs: AUTH_WINDOW_MS },
+  activationIp: { name: 'activation-ip', max: 10, timeWindowMs: AUTH_WINDOW_MS },
+  activationNet: { name: 'activation-net', max: 40, timeWindowMs: AUTH_WINDOW_MS },
+  /** Connexions réussies d'un compte (clé : audience et compte, après le bon mot de passe). */
+  loginSuccess: { name: 'login-ok', max: 30, timeWindowMs: 60 * 60_000 },
+  /**
+   * Mêmes connexions depuis un appareil au témoin valide : compteur distinct, sinon qui a le mot de
+   * passe sans le second facteur priverait le titulaire de connexion.
+   */
+  loginSuccessDevice: { name: 'login-ok-dev', max: 30, timeWindowMs: 60 * 60_000 },
+} as const) satisfies Readonly<Record<string, KeyedLimiterSpec>>;
 
 /** Aucun en-tête de compteur, ni avant ni après la limite (sauf `Retry-After` sur le 429). */
 const NO_HEADERS = {
@@ -36,10 +58,16 @@ export interface RateLimitSetup {
   readonly keyPrefix: string;
 }
 
-/** Clé d'IP du limiteur : IP retenue par le proxy de confiance, IPv6 regroupées par /64. */
-export function ipKey(request: FastifyRequest): string {
+/** Clé d'IP : IP retenue par le proxy de confiance, IPv6 regroupées par préfixe (/64 par défaut). */
+export function ipKey(request: FastifyRequest, ipv6Prefix = IPV6_SUBNET): string {
   const ip = clientIp(request);
-  return ip === null ? 'ip-inconnue' : normalizeIP(ip, IPV6_SUBNET);
+  return ip === null ? 'ip-inconnue' : normalizeIP(ip, ipv6Prefix);
+}
+
+/** Clé de réseau /48 d'une adresse IPv6 ; `null` pour une IPv4 (limiteurs `*-net`). */
+export function ipv6NetKey(request: FastifyRequest): string | null {
+  const ip = clientIp(request);
+  return ip !== null && isIPv6(ip) ? normalizeIP(ip, AUTH_IPV6_NET_PREFIX) : null;
 }
 
 function sendLimited(reply: FastifyReply, retryAfterSeconds: number): FastifyReply {
@@ -85,24 +113,6 @@ export async function registerRateLimit(
   });
 }
 
-/** Clés des limiteurs du lot 4 : l'email (normalisé) n'apparaît que haché. */
-export const rateLimitKeys = Object.freeze({
-  /** IP et compte visé. */
-  ipAndAccount: (request: FastifyRequest, email: string): string =>
-    `ip-account:${ipKey(request)}:${accountHash(email)}`,
-  /** Compte visé seul (attaque répartie sur plusieurs IP). */
-  account: (email: string): string => `account:${accountHash(email)}`,
-  /** IP seule (une IP qui vise de nombreux comptes). */
-  ip: (request: FastifyRequest): string => `ip:${ipKey(request)}`,
-});
-
-/** Empreinte SHA-256 de l'email normalisé (minuscules, espaces retirés), ou d'une valeur invalide. */
-export function accountHash(email: string): string {
-  const parsed = emailSchema.safeParse(email);
-  const normalized = parsed.success ? parsed.data : email.trim().toLowerCase();
-  return createHash('sha256').update(normalized, 'utf8').digest('hex');
-}
-
 export interface KeyedLimiterSpec {
   /** Nom du limiteur, préfixe de ses clés (`login`, `activation`…). */
   readonly name: string;
@@ -110,8 +120,12 @@ export interface KeyedLimiterSpec {
   readonly timeWindowMs: number;
 }
 
-/** `limited` : seuil dépassé ; erreur levée si le compteur est indisponible (à traduire en 503). */
-export type KeyedLimiter = (request: FastifyRequest, key: string) => Promise<'allowed' | 'limited'>;
+export type KeyedLimiterResult =
+  | { readonly status: 'allowed' }
+  | { readonly status: 'limited'; readonly retryAfterSeconds: number };
+
+/** Erreur levée si le compteur est indisponible (à traduire en 503). */
+export type KeyedLimiter = (request: FastifyRequest, key: string) => Promise<KeyedLimiterResult>;
 
 /** Limiteur à clé fournie par l'appelant (après lecture du corps), sur le même magasin. */
 export function createKeyedLimiter(fastify: FastifyInstance, spec: KeyedLimiterSpec): KeyedLimiter {
@@ -124,6 +138,7 @@ export function createKeyedLimiter(fastify: FastifyInstance, spec: KeyedLimiterS
   return async (request, key) => {
     keys.set(request, key);
     const result = await limiter(request);
-    return !result.isAllowed && result.isExceeded ? 'limited' : 'allowed';
+    if (result.isAllowed || !result.isExceeded) return { status: 'allowed' };
+    return { status: 'limited', retryAfterSeconds: Math.max(1, result.ttlInSeconds) };
   };
 }
