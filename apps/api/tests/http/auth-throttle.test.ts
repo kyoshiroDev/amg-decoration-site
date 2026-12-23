@@ -91,7 +91,7 @@ const post = (path: string, options: { cookie?: string; remoteAddress?: string }
     },
   });
 
-/** Laisse passer les crochets `onResponse`. */
+/** Laisse passer le travail différé après la réponse. */
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
 describe('réservation des tentatives', () => {

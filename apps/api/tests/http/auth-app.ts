@@ -110,7 +110,7 @@ export class AuthTestApp {
     return browser;
   }
 
-  /** Laisse passer les crochets `onResponse`. */
+  /** Laisse passer le travail différé après la réponse. */
   async settled(): Promise<void> {
     await new Promise((resolve) => setImmediate(resolve));
   }
