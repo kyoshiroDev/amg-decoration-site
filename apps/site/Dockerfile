@@ -23,6 +23,13 @@ FROM nginx/nginx-unprivileged:1.31.11-alpine3.24-slim@sha256:41186d0f4620ce732fb
 # Valeur d'exemple : la CI la remplace par l'adresse réelle du dépôt (deploy.yml, labels de build-push).
 LABEL org.opencontainers.image.source="https://github.com/PROPRIETAIRE/DEPOT" \
       org.opencontainers.image.description="AMG Décoration : site vitrine statique"
+# busybox corrigé (failles HIGH) absent des images nginx officielles : mise à jour de ces trois paquets
+# seulement, et build en échec si l'un reste plus ancien. À retirer dès que l'image de base contient
+# busybox >= 1.37.0-r35.
+USER root
+RUN apk upgrade --no-cache busybox busybox-binsh ssl_client \
+ && apk info -e 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35'
+USER 101:101
 COPY apps/site/nginx/nginx.conf /etc/nginx/nginx.conf
 COPY --from=prepare /work/redirects.conf /etc/nginx/amg/redirects.conf
 COPY --from=prepare /work/dist /usr/share/nginx/html
