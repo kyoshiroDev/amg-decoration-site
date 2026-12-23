@@ -38,22 +38,31 @@ function draw(keys: AuthKeys): Drawn {
   };
 }
 
-/** Affiche d'abord (rien ne doit pouvoir cacher un lien déjà valable), puis journalise. */
-async function announce(
-  context: CommandContext,
+/**
+ * Affichage du lien et du code, dès la validation en base et AVANT toute écriture au journal : rien
+ * ne doit pouvoir cacher un lien déjà valable.
+ */
+function show(
+  { terminal, origins }: CommandContext,
   { token, code }: Drawn,
-  { account, purpose, linkExpiresAt, codeExpiresAt, revokedLinks: revoked }: IssuedCredentials,
-  by: Issuer,
-): Promise<void> {
-  const { terminal, journal, origins } = context;
-  const { id, role: audience } = account;
+  { account, linkExpiresAt, codeExpiresAt }: IssuedCredentials,
+): void {
   terminal.print('');
-  terminal.print(`Lien d'activation : ${origins[audience]}/activation#${token}`);
+  terminal.print(`Lien d'activation : ${origins[account.role]}/activation#${token}`);
   terminal.print(`  valable jusqu'au ${localTime(linkExpiresAt)}`);
   terminal.print(`Code d'enrôlement : ${formatCrockfordCode(code)}`);
   terminal.print(`  valable jusqu'au ${localTime(codeExpiresAt)}`);
   terminal.print('Affichés une seule fois. Effacer l’écran et son historique après l’activation.');
-  await recordRevokedLinks(context, account, revoked, by);
+}
+
+async function recordIssued(
+  context: CommandContext,
+  { account, purpose, revokedLinks }: IssuedCredentials,
+  by: Issuer,
+): Promise<void> {
+  const { journal } = context;
+  const { id, role: audience } = account;
+  await recordRevokedLinks(context, account, revokedLinks, by);
   await journal.record(id, {
     type: 'ACTIVATION_LINK_ISSUED',
     details: { audience, purpose, by, expiresInHours: TERMINAL_LINK_HOURS },
@@ -72,7 +81,8 @@ export async function createAdmin(context: CommandContext): Promise<void> {
   const displayName = invited ? null : await askDisplayName(terminal);
   const drawn = draw(keys);
   const issued = await accounts.createAdmin({ ...drawn, email, displayName });
-  await announce(context, drawn, issued, 'create-admin');
+  show(context, drawn, issued);
+  await recordIssued(context, issued, 'create-admin');
   await clearCodeAttempts(context, issued.account);
 }
 
@@ -87,11 +97,12 @@ export async function resetMfa(context: CommandContext, verified: Verification):
   await sessions.bumpGeneration(id, audience);
   const drawn = draw(keys);
   const issued = await accounts.resetMfa(id, drawn);
+  show(context, drawn, issued);
   await journal.record(id, {
     type: 'MFA_RESET',
     details: { audience, by: 'operator', verified },
   });
-  await announce(context, drawn, issued, 'reset-mfa');
+  await recordIssued(context, issued, 'reset-mfa');
   try {
     await revokeAll(context, account);
     await clearCodeAttempts(context, account);

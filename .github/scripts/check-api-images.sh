@@ -8,7 +8,7 @@
 #     deploy` par l'image des migrations sous amg_migrator (secret 640 groupe 65532, racine en
 #     lecture seule, aucune capacité, 192 Mio), rejeu sans effet, journal conforme ; puis la base
 #     migrée passe le filtre de restauration ; puis l'API sous amg_app et amg_journal, sur Redis
-#     (utilisateur ACL de l'API), avec les contraintes de production : saine, /api/health en 200,
+#     (utilisateur ACL de l'API) ; commandes de comptes (cli.js) refusées sans terminal ; le tout avec les contraintes de production : saine, /api/health en 200,
 #     404 et 401 génériques, HSTS posé (200, 404 et 401), drainage effectif.
 # Variables : API_IMAGE_REF, MIGRATE_IMAGE_REF (image:tag chargées localement), PG_CONTAINER (id du
 # service postgres), PG_DB (base du service), REDIS_CONTAINER (id du service redis).
@@ -172,6 +172,18 @@ grep -q 'Rôle de base de données non conforme, démarrage refusé' "$WORK/refu
   || fail "API : arrêt sans le refus attendu (code $code)"
 grep -q 'membre d’un autre rôle' "$WORK/refused.log" || fail "API : refus sans la raison attendue"
 ! grep -qE 'amg_ci_rogue|amg_journal|amg_app|127\.0\.0\.1' "$WORK/refused.log" || fail "API : le refus cite un rôle ou un hôte"
+
+echo "== commandes de comptes : refus sans terminal"
+# Ni -i ni -t : cli.js doit exister et se charger dans l'image, puis sortir en 2 (saisie impossible)
+# avant de lire la configuration, sans rien afficher d'autre que le refus (ADR-0024, section 8).
+code=0
+timeout 60 docker run --rm --network none --read-only --tmpfs /tmp:size=8m,mode=1777,noexec,nosuid,nodev \
+  --cap-drop ALL --security-opt no-new-privileges:true --memory 192m --memory-swap 192m \
+  --pids-limit 64 --user 65532:65532 "$API_IMAGE_REF" apps/api/dist/cli.js rotate-totp-key \
+  </dev/null >"$WORK/cli.log" 2>&1 || code=$?
+cat "$WORK/cli.log"
+[ "$code" -eq 2 ] || fail "commandes de comptes : sortie $code sans terminal (2 attendue)"
+grep -q '^Terminal interactif exigé' "$WORK/cli.log" || fail "commandes de comptes : refus sans le message attendu"
 
 echo "== API (amg_app, amg_journal, Redis, contraintes de production)"
 docker run -d --name "$API_CONTAINER" --network host --read-only --tmpfs /tmp:size=8m,mode=1777,noexec,nosuid,nodev \

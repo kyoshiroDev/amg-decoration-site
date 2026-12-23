@@ -33,3 +33,11 @@ export class ConcurrentIssuanceError extends Error {
     this.name = 'ConcurrentIssuanceError';
   }
 }
+
+/** Messages fixes ; une erreur inattendue ne donne que son nom (son texte pourrait citer un hôte). */
+export function outcomeOf(error: unknown): readonly [ExitCode, string] {
+  if (error instanceof UsageError) return [EXIT.usage, error.message];
+  if (error instanceof RefusedCommandError) return [EXIT.refused, `REFUS : ${error.message}`];
+  if (error instanceof ConcurrentIssuanceError) return [EXIT.concurrent, error.message];
+  return [EXIT.failure, `ÉCHEC : ${error instanceof Error ? error.name : 'erreur inconnue'}`];
+}

@@ -5,24 +5,10 @@ import { readSecretFile } from '@amg/api-db';
 import { parseCommand } from './cli/arguments.js';
 import { runCommand } from './cli/commands.js';
 import { openContext } from './cli/context.js';
-import {
-  ConcurrentIssuanceError,
-  EXIT,
-  RefusedCommandError,
-  UsageError,
-  type ExitCode,
-} from './cli/exit-codes.js';
+import { EXIT, outcomeOf, type ExitCode } from './cli/exit-codes.js';
 import { openTerminal } from './cli/terminal.js';
 import { loadEnv } from './config/load-env.js';
 import { API_SECRETS } from './config/secrets.js';
-
-/** Messages fixes ; une erreur inattendue ne donne que son nom (son texte pourrait citer un hôte). */
-function outcomeOf(error: unknown): readonly [ExitCode, string] {
-  if (error instanceof UsageError) return [EXIT.usage, error.message];
-  if (error instanceof RefusedCommandError) return [EXIT.refused, `REFUS : ${error.message}`];
-  if (error instanceof ConcurrentIssuanceError) return [EXIT.concurrent, error.message];
-  return [EXIT.failure, `ÉCHEC : ${error instanceof Error ? error.name : 'erreur inconnue'}`];
-}
 
 async function main(): Promise<ExitCode> {
   const command = parseCommand(process.argv.slice(2));

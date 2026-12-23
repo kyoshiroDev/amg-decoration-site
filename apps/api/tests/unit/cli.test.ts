@@ -10,11 +10,13 @@ import {
   ConcurrentIssuanceError,
   RefusedCommandError,
   UsageError,
+  outcomeOf,
 } from '../../src/cli/exit-codes.js';
 import { OperatorJournal } from '../../src/cli/operator-journal.js';
 import type { IssuedCredentials, OperatorStore } from '../../src/cli/operator.types.js';
 import { localTime, openTerminal, type TerminalStreams } from '../../src/cli/terminal.js';
 import { TotpDecryptionError } from '../../src/auth/totp-cipher.js';
+import { SessionStoreUnavailableError } from '../../src/session/session.types.js';
 import { testKeys } from '../support/credentials.js';
 
 const ID = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
@@ -80,6 +82,7 @@ function harness(answers: readonly string[], journalFails = false): Harness {
         ask: () => Promise.resolve(queue.shift() ?? ''),
         print: (line) => {
           lines.push(line);
+          if (line.startsWith("Lien d'activation")) trace.push('lien affiché');
         },
       },
       accounts: store,
@@ -175,6 +178,7 @@ describe('commandes', () => {
       expect(journal).not.toContain(secret);
     }
     expect(t.trace).toEqual([
+      'lien affiché',
       'ACTIVATION_LINK_REVOKED',
       'ACTIVATION_LINK_ISSUED',
       'ENROLLMENT_CODE_ISSUED',
@@ -208,6 +212,7 @@ describe('commandes', () => {
     expect(t.trace).toEqual([
       'INCR',
       'transaction',
+      'lien affiché',
       'MFA_RESET',
       'ACTIVATION_LINK_REVOKED',
       'ACTIVATION_LINK_ISSUED',
@@ -217,6 +222,27 @@ describe('commandes', () => {
       'compteur effacé',
     ]);
     expect(JSON.stringify(t.events[0])).toContain('callback');
+  });
+
+  it('`reset-mfa` : fermeture des sessions en échec après affichage, message et sortie en 1', async () => {
+    const t = harness([EMAIL, EMAIL]);
+    const failure = new SessionStoreUnavailableError();
+    const context = {
+      ...t.context,
+      sessions: { ...t.context.sessions, revokeAll: () => Promise.reject(failure) },
+    };
+    const run = runCommand({ name: 'reset-mfa', verified: 'callback' }, context);
+    await expect(run).rejects.toBe(failure);
+    expect(t.trace).toContain('lien affiché');
+    expect(t.trace).not.toContain('SESSIONS_REVOKED_ALL');
+    expect(t.lines.at(-1)).toMatch(/fermeture des sessions non confirmée.*revoke-sessions/);
+    expect(outcomeOf(failure)).toEqual([1, 'ÉCHEC : SessionStoreUnavailableError']);
+  });
+
+  it('codes de sortie des refus', () => {
+    expect(outcomeOf(new UsageError('Saisie.'))).toEqual([2, 'Saisie.']);
+    expect(outcomeOf(new RefusedCommandError('Non.'))).toEqual([3, 'REFUS : Non.']);
+    expect(outcomeOf(new ConcurrentIssuanceError())[0]).toBe(75);
   });
 
   it('compte inconnu ou désactivé : refus, rien n’est touché', async () => {
