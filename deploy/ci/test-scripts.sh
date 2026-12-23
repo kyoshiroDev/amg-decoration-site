@@ -6,9 +6,9 @@
 #   deploy/ci/test-scripts.sh
 # Couvre : liste blanche de amg_run (règles des rôles migrate et cli, mode et groupe des secrets), account.sh, règles de
 # routeur Traefik admises par watch.sh, filtre de la liste de restauration, alertes de watch.sh sur
-# un LOGIN d'amg_migrator hors fenêtre et sur un TRUSTED_PROXY qui n'est pas le sous-réseau d'entrée,
+# un LOGIN d'amg_migrator hors fenêtre, sur la mémoire de Redis et sur un TRUSTED_PROXY qui n'est pas le sous-réseau d'entrée,
 # le refus (code 7) de restore-gate.sh avant toute écriture quand la fenêtre est déjà ouverte,
-# l'utilisateur ACL Redis de l'API (modèle du serveur identique à la CI), le refus de deploy.sh
+# les utilisateurs ACL Redis de l'API et de la surveillance (modèle du serveur identique à la CI), le refus de deploy.sh
 # quand TRUSTED_PROXY diffère du sous-réseau d'entrée, et la fenêtre de migration de deploy.sh (ouverture seulement
 # si roles.sql rejoué, journal conforme et roles.sql à jour, fermeture même en cas d'échec, d'erreur
 # de fermeture, d'interruption ou de second signal, aucune bascule sans migrations réussies et
@@ -614,9 +614,16 @@ cat >"$WSTUB/docker" <<'EOF'
 # Double de docker pour watch.sh : un environnement de préproduction avec un seul postgres sain.
 case "$1" in
   info) case "$*" in *DockerRootDir*) echo /var/lib/docker ;; *) echo 'systemd 2' ;; esac ;;
-  ps) case "$*" in *service=postgres*) echo "$STUB_PG" ;; *service=api*) echo "$STUB_API_ID" ;; esac ;;
+  ps)
+    case "$*" in
+      *service=postgres*) echo "$STUB_PG" ;;
+      *service=api*) echo "$STUB_API_ID" ;;
+      *service=redis*health=starting*) [ -z "${STUB_REDIS_STARTING:-}" ] || echo "$STUB_REDIS" ;;
+      *service=redis*) [ -z "${STUB_REDIS:-}" ] || echo "$STUB_REDIS" ;;
+    esac
+    ;;
   network) [ "$2" = inspect ] && case "$*" in *Internal*) echo true ;; *IPAM*) echo "${STUB_EDGE_SUBNET-198.51.100.0/24}" ;; esac ;;
-  compose) printf '%s\n' postgres api ;;
+  compose) printf '%s\n' ${STUB_SERVICES:-postgres api} ;;
   inspect)
     case "$*" in
       *State.Status*) echo 'running healthy 0 false' ;;
@@ -632,6 +639,13 @@ case "$1" in
         [ "${STUB_VOLUME:-}" != erreur ] || exit 1
         [ -z "${STUB_VOLUME:-}" ] || echo "$STUB_VOLUME"
         ;;
+      *redis-cli*)
+        # Arguments et entrée standard gardés pour vérifier par où passe le mot de passe.
+        printf '%s\n' "$*" >"$STUB_REDIS_CALL.args"
+        cat >"$STUB_REDIS_CALL.stdin"
+        [ "${STUB_REDIS_INFO:-}" != erreur ] || exit 1
+        printf '%b' "${STUB_REDIS_INFO:-}"
+        ;;
     esac
     ;;
 esac
@@ -645,6 +659,10 @@ run_watch() { # $1 1 pour tenir le verrou de l'environnement (fenêtre en cours)
   rm -rf "$w"
   mkdir -p "$w/amg/secrets" "$w/amg/logs" "$w/amg/staging/compose" "$w/cg"
   [ -z "${JOURNAL_SAMPLES:-}" ] || printf '%b' "$JOURNAL_SAMPLES" >"$w/amg/logs/.watch-journal-staging"
+  if [ -n "${REDIS_WATCH_PW+x}" ]; then
+    mkdir -p "$w/amg/staging/secrets"
+    printf '%s' "$REDIS_WATCH_PW" >"$w/amg/staging/secrets/redis_watch_password"
+  fi
   printf 'HC_WATCH_URL=https://hc.invalid/x\nTRAEFIK_CONTAINER=traefik\n' >"$w/amg/secrets/watch.env"
   printf 'AMG_PROJECT=amg-staging\nAMG_ENV=staging\nAMG_EDGE_NETWORK=amg_edge_staging\nTRUSTED_PROXY=198.51.100.0/24\nAPI_IMAGE=ghcr.io/p/amg-api\nAPI_DIGEST=%s\n' \
     "$API_D" >"$w/amg/staging/amg.env"
@@ -726,6 +744,56 @@ volume '' 'erreur'
 check "watch : volume illisible signalé" grep -q 'volume du journal de sécurité illisible' "$WATCH_OUT"
 volume '' ''
 check "watch : base sans journal, aucun signalement" quiet
+
+# --- watch.sh : mémoire de Redis (ADR-0024, section 4) --------------------------------------------
+# Mot de passe factice, propre à ces tests.
+REDIS_TEST_PW='test-only/redis+watch='
+REDIS_CALL=$T/redis-call
+redis_watch() { # $1 réponse d'INFO (%b) ; variables suivantes : double
+  local info=$1
+  shift
+  rm -f "$REDIS_CALL".*
+  run_watch 0 STUB_REDIS=redis0000001 STUB_REDIS_CALL="$REDIS_CALL" STUB_REDIS_INFO="$info" "$@"
+}
+memory_info() { printf '# Memory\\r\\nused_memory:%s\\r\\nused_memory_human:x\\r\\nused_memory_peak:99999999\\r\\nmaxmemory:%s\\r\\nmaxmemory_human:x\\r\\nmaxmemory_policy:noeviction\\r\\n' "$1" "$2"; }
+redis_quiet() { ! grep -qi 'redis' "$WATCH_OUT"; }
+redis_unreadable() { grep -q 'staging : mémoire de Redis illisible' "$WATCH_OUT"; }
+REDIS_WATCH_PW=$REDIS_TEST_PW
+redis_watch "$(memory_info 1000 10000)"
+check "watch : Redis sous le seuil, aucun signalement" redis_quiet
+check "watch : INFO demandé sous amg_watch" grep -q -- '--user amg_watch info memory' "$REDIS_CALL.args"
+check "watch : mot de passe Redis transmis par l'entrée standard" test "$(cat "$REDIS_CALL.stdin")" = "$REDIS_TEST_PW"
+refute "watch : mot de passe Redis absent des arguments de docker" grep -qF -- "$REDIS_TEST_PW" "$REDIS_CALL.args"
+redis_watch "$(memory_info 7000 10000)"
+check "watch : Redis à 70 % exactement admis" redis_quiet
+redis_watch "$(memory_info 7001 10000)"
+check "watch : Redis juste au-dessus de 70 % signalé" grep -q 'staging : Redis utilise' "$WATCH_OUT"
+redis_watch "$(memory_info $((40 * 1024 * 1024)) $((48 * 1024 * 1024)))"
+check "watch : Redis au-dessus du seuil signalé avec ses valeurs" grep -q 'staging : Redis utilise 40 Mio sur 48 Mio (seuil 70 %' "$WATCH_OUT"
+refute "watch : mot de passe Redis absent du journal" grep -qF -- "$REDIS_TEST_PW" "$WATCH_OUT"
+redis_watch erreur
+check "watch : Redis injoignable signalé" redis_unreadable
+redis_watch 'AUTH failed: WRONGPASS invalid username-password pair\nNOAUTH Authentication required.\n'
+check "watch : authentification Redis refusée signalée" redis_unreadable
+refute "watch : mot de passe Redis absent du journal en cas d'échec" grep -qF -- "$REDIS_TEST_PW" "$WATCH_OUT"
+redis_watch ''
+check "watch : réponse vide de Redis signalée" redis_unreadable
+redis_watch 'used_memory:1000\r\n'
+check "watch : maxmemory absent de la réponse signalé" redis_unreadable
+redis_watch "$(memory_info 1000 0)"
+check "watch : maxmemory nul signalé" grep -q 'staging : Redis sans maxmemory' "$WATCH_OUT"
+redis_watch erreur STUB_REDIS_STARTING=1
+check "watch : Redis en cours de démarrage, aucune fausse alerte" redis_quiet
+REDIS_WATCH_PW=''
+redis_watch "$(memory_info 1000 10000)"
+check "watch : secret Redis vide signalé" grep -q 'mémoire de Redis non surveillée : .*redis_watch_password absent' "$WATCH_OUT"
+unset REDIS_WATCH_PW
+redis_watch "$(memory_info 1000 10000)"
+check "watch : secret Redis absent signalé" grep -q 'mémoire de Redis non surveillée : .*redis_watch_password absent' "$WATCH_OUT"
+refute "watch : secret Redis absent, Redis non interrogé" test -e "$REDIS_CALL.args"
+redis_watch "$(memory_info 1000 10000)" STUB_SERVICES=postgres
+check "watch : secret Redis absent sans API, simple note" grep -q 'non surveillée (.*API non activée)' "$WATCH_OUT"
+refute "watch : secret Redis absent sans API, aucune alerte" grep -q 'mémoire de Redis non surveillée :' "$WATCH_OUT"
 
 # --- Empreinte du journal par mois civil (amg-common.sh, restore-test.sh) ------------------------
 fingerprint_sql() { bash -c 'source "$1"; shift; amg_journal_fingerprint_sql "$@"' bash "$BIN/amg-common.sh" "$@" 2>/dev/null; }
@@ -883,7 +951,10 @@ check "redis.conf : sans éviction" grep -qx 'maxmemory-policy noeviction' "$RED
 refute "redis.conf : ni requirepass ni aclfile" grep -qE '^(requirepass|aclfile)' "$REDIS_CONF"
 refute "redis.conf : utilisateur de sonde de la CI absent" \
   grep -qE "amg_ci_probe|[+]memory|[+]scan" "$REDIS_CONF"
-check "redis.conf : un seul utilisateur en plus de default" test "$(grep -cE '^user ' "$REDIS_CONF")" = 2
+check "redis.conf : amg_watch limité à INFO, sans clé ni canal, avec sa propre empreinte" \
+  grep -qxF 'user amg_watch reset on #<EMPREINTE_SHA256_SURVEILLANCE> resetkeys resetchannels -@all +info' "$REDIS_CONF"
+check "redis.conf : utilisateurs default, amg_api et amg_watch seulement" \
+  test "$(sed -n 's/^user \([^ ]*\).*/\1/p' "$REDIS_CONF" | tr '\n' ' ')" = 'default amg_api amg_watch '
 
 while read -r n; do passed=$((passed + n)); done <"$T/passed"
 printf 'tests des scripts du serveur : %d réussis, %d en échec\n' "$passed" "$failures"

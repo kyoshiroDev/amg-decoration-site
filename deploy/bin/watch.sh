@@ -16,6 +16,8 @@
 #     fenêtre (verrou de l'environnement libre) ;
 #   - le journal de sécurité ne grossit pas anormalement : 2 000 insertions au plus en 24 h, 512 Mio
 #     au plus, index compris (ADR-0024, section 9 ; statistiques et catalogues, jamais la table) ;
+#   - la mémoire de Redis (used_memory) ne dépasse pas 70 % de maxmemory (ADR-0024, section 4), lue
+#     par INFO sous l'utilisateur ACL amg_watch, qui n'a aucune autre commande ni aucune clé ;
 #   - les adresses publiques listées répondent le code attendu (Traefik → réseau d'entrée → site) ;
 #   - l'espace disque et les inodes de la racine et du dossier Docker restent sous le seuil ;
 #   - les slices AMG (amg.slice : plafond commun de tout AMG, 3 800 Mio ; amg-prod.slice ;
@@ -48,6 +50,7 @@
 #                                                          Traefik partagé, docker ps --format '{{.Names}}')
 #   WATCH_URLS=https://exemple.fr/healthz=200 https://staging.exemple.fr/healthz=200   (facultatif)
 # Identifiants de la préproduction (basic auth) : /opt/amg/secrets/watch.netrc (600, format netrc).
+# Mot de passe Redis d'amg_watch : /opt/amg/<env>/secrets/redis_watch_password (600).
 set -euo pipefail
 
 AMG_ROOT=${AMG_ROOT:-/opt/amg}
@@ -60,6 +63,7 @@ OOM_STATE=$AMG_ROOT/logs/.watch-oom           # compteur oom_kill de la slice au
 JOURNAL_STATE=$AMG_ROOT/logs/.watch-journal   # suffixe -<env> : relevés « heure identité insertions »
 JOURNAL_INSERTS_MAX=2000                      # insertions dans le journal de sécurité en 24 h
 JOURNAL_SIZE_MAX_MIB=512                      # taille du journal, index compris
+REDIS_MAX_PCT=70                              # used_memory, en % de maxmemory
 SLICE_CGROUP=$(amg_slice_cgroup "$AMG_SLICE")
 ENVIRONMENTS=(prod staging)
 
@@ -305,6 +309,7 @@ check_environment() { # $1 prod|staging
     [ "$healthy" -ge 1 ] || problem "$env_name/$service : aucun conteneur en marche et sain"
   done
   check_journal "$env_name" "$project" "${services[@]}"
+  check_redis_memory "$env_name" "$project" "${services[@]}"
 }
 
 # Journal de sécurité de la base (EXPLOITATION.md §11) : amg_guard.security_events_settled_violation()
@@ -396,6 +401,49 @@ check_journal_volume() { # $1 env, $2 conteneur postgres
     [ $((now - last_t)) -lt 3600 ] || kept+="$now $id $inserts"$'\n'
   fi
   printf '%s' "$kept" >"$state.tmp" && mv "$state.tmp" "$state"
+}
+
+# INFO memory sous amg_watch. Le mot de passe passe par l'entrée standard, du fichier au shell du
+# conteneur, puis à redis-cli par son environnement : jamais dans les arguments d'un processus, ni
+# dans la requête faite au démon Docker. Fonction éprouvée sur l'image du serveur, avec le modèle
+# redis.conf.example, par deploy/ci/check-redis-conf.sh (qui l'extrait d'ici).
+redis_memory_info() { # $1 conteneur redis, $2 fichier du mot de passe
+  # shellcheck disable=SC2016 # développé par le shell du conteneur
+  timeout 30 docker exec -i "$1" /bin/sh -c \
+    'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec redis-cli -h 127.0.0.1 --user amg_watch info memory' \
+    <"$2" 2>/dev/null | tr -d '\r'
+}
+
+# Mémoire de Redis (ADR-0024, section 4) : plein, il refuse les écritures (noeviction) et l'API
+# répond 503. Toute lecture impossible alerte. Secret absent : alerte si l'API est activée, simple
+# note sinon (Redis inutilisé, même règle que la garde du journal).
+check_redis_memory() { # $1 env, $2 projet, $3… services attendus
+  local env_name=$1 secret=$AMG_ROOT/$1/secrets/redis_watch_password api=0 s redis info used max
+  local -a filters=(--filter "label=com.docker.compose.project=$2"
+    --filter label=com.docker.compose.service=redis --filter status=running)
+  shift 2
+  for s in "$@"; do [ "$s" = api ] && api=1; done
+  redis=$(docker ps -q "${filters[@]}" | head -n 1)
+  [ -n "$redis" ] || return 0 # absence de redis déjà signalée par le contrôle des services
+  [ -z "$(docker ps -q "${filters[@]}" --filter health=starting)" ] || return 0 # démarrage déjà noté
+  if ! [ -r "$secret" ] || ! [ -s "$secret" ]; then
+    if [ "$api" = 1 ]; then
+      problem "$env_name : mémoire de Redis non surveillée : $secret absent, vide ou illisible (EXPLOITATION.md §11)"
+    else
+      notes+=("$env_name : mémoire de Redis non surveillée ($secret absent, API non activée)")
+    fi
+    return 0
+  fi
+  info=$(redis_memory_info "$redis" "$secret") || info=''
+  used=$(sed -n 's/^used_memory://p' <<<"$info")
+  max=$(sed -n 's/^maxmemory://p' <<<"$info")
+  if ! [[ "$used" =~ ^[0-9]{1,15}$ && "$max" =~ ^[0-9]{1,15}$ ]]; then
+    problem "$env_name : mémoire de Redis illisible (Redis injoignable, utilisateur amg_watch absent de redis.conf ou mot de passe faux, EXPLOITATION.md §11)"
+  elif [ "$max" -eq 0 ]; then
+    problem "$env_name : Redis sans maxmemory : aucun plafond avant la limite du conteneur (redis.conf, EXPLOITATION.md §11)"
+  elif [ $((used * 100)) -gt $((max * REDIS_MAX_PCT)) ]; then
+    problem "$env_name : Redis utilise $((used / AMG_MIB)) Mio sur $((max / AMG_MIB)) Mio (seuil $REDIS_MAX_PCT % de maxmemory) : attaque répartie possible, l'API répondra 503 une fois Redis plein (EXPLOITATION.md §6)"
+  fi
 }
 
 check_urls() {

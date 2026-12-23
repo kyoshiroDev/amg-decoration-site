@@ -1,11 +1,13 @@
 # Modèle de /opt/amg/<env>/secrets/redis.conf (droits 600), lu par Redis sur l'entrée standard
 # (deploy/compose.yaml). Un Redis par environnement (projets Compose amg-prod et amg-staging) : ce
 # fichier ne couvre que les clés de SON environnement. Aucun mot de passe en clair ici : seulement
-# l'empreinte SHA-256 de celui de l'API, rempli par l'humain sur le serveur (EXPLOITATION.md, §11,
-# « Redis de l'API ») :
+# les empreintes SHA-256 de ceux de l'API et de la surveillance, remplies par l'humain sur le
+# serveur (EXPLOITATION.md, §11, « Redis de l'API ») :
 #   <ENV>               prod ou staging (préfixe des clés amg:<env>:, fixé par l'API depuis AMG_ENV)
 #   <EMPREINTE_SHA256>  sha256sum de secrets/redis_api_password (64 caractères hexadécimaux en
 #                       minuscules ; un fichier non rempli empêche Redis de démarrer)
+#   <EMPREINTE_SHA256_SURVEILLANCE>  sha256sum de secrets/redis_watch_password (même forme, autre
+#                       mot de passe)
 #   <MAXMEMORY>         96mb en production (REDIS_MEM_LIMIT=128m), 48mb en préproduction (64m)
 # Jamais versionné rempli. Pas de commentaire en fin de ligne : Redis le refuse.
 
@@ -25,6 +27,9 @@ user default off
 # appelle, scripts Lua compris (l'ACL s'applique aussi dans un script). Liste identique à celle de
 # .github/scripts/redis-acl-ci.sh, éprouvée en CI (deploy/ci/test-scripts.sh vérifie l'égalité).
 user amg_api reset on #<EMPREINTE_SHA256> resetkeys ~amg:<ENV>:* resetchannels -@all +eval +evalsha +hmget +hset +hget +del +exists +pexpireat +zadd +zrange +zrem +zcard +incr +pexpire +pttl +get +set
+# Surveillance (watch.sh, ADR-0024, section 4) : INFO seulement (used_memory, maxmemory), aucune clé
+# ni aucun canal.
+user amg_watch reset on #<EMPREINTE_SHA256_SURVEILLANCE> resetkeys resetchannels -@all +info
 # Worker (CRM 3, lot 5) : son propre utilisateur, à déclarer ici avec ses commandes (BullMQ).
 
 enable-debug-command no
