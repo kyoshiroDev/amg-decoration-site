@@ -142,6 +142,23 @@ export const securityEventSchema = z.discriminatedUnion('type', [
     }),
   }),
   z.strictObject({
+    type: z.literal('MFA_RESET'),
+    ...common,
+    // `self` : retiré par le client ; `operator` : commande serveur, après vérification d'identité.
+    details: z.union([
+      z.strictObject({
+        audience: journalAudienceSchema,
+        by: z.literal('self'),
+        verified: z.null(),
+      }),
+      z.strictObject({
+        audience: journalAudienceSchema,
+        by: z.literal('operator'),
+        verified: z.enum(['in-person', 'callback']),
+      }),
+    ]),
+  }),
+  z.strictObject({
     type: z.literal('RECOVERY_CODES_REGENERATED'),
     ...common,
     details: z.strictObject({

@@ -35,6 +35,24 @@ export function withLockedAccount<T>(
   }, TRANSACTION_OPTIONS);
 }
 
+/** Mot de passe remplacé, seulement si l'empreinte vérifiée est encore celle du compte actif. */
+export async function changePassword(
+  prisma: PrismaClient,
+  userId: string,
+  from: string,
+  to: string,
+): Promise<boolean> {
+  const changed = await withLockedAccount(prisma, userId, async (tx, account) => {
+    if (account.status !== 'ACTIVE' || account.passwordHash !== from) return false;
+    const updated = await tx.$executeRaw`
+      UPDATE public.users
+         SET password_hash = ${to}, password_changed_at = now(), updated_at = now()
+       WHERE id = CAST(${userId} AS uuid)`;
+    return updated === 1;
+  });
+  return changed ?? false;
+}
+
 /** Anti-rejeu : le pas accepté est strictement croissant. */
 async function consumeStep(tx: Transaction, userId: string, step: number): Promise<boolean> {
   const updated = await tx.$executeRaw`

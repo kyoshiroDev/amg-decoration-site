@@ -62,6 +62,10 @@ export interface AccountStore {
   /** Premier facteur ou remplacement, avec un lot neuf de codes de secours. */
   enrollFactor(enrollment: FactorEnrollment): Promise<SecretChangeOutcome>;
   regenerateRecoveryCodes(regeneration: CodesRegeneration): Promise<SecretChangeOutcome>;
+  /** Retrait du facteur et de tous les codes de secours. */
+  disableFactor(userId: string, proof: FactorProof): Promise<SecretChangeOutcome>;
+  /** Nouvelle empreinte, seulement si celle vérifiée (`from`) est encore en place. */
+  changePassword(userId: string, from: string, to: string): Promise<boolean>;
   /** Lien vivant d'un compte de cette audience, non désactivé. */
   findActivationLink(
     tokenHash: Buffer<ArrayBuffer>,

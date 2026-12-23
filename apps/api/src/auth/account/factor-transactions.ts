@@ -115,6 +115,22 @@ export function enrollFactor(
   });
 }
 
+export function disableFactor(
+  prisma: PrismaClient,
+  userId: string,
+  proof: FactorProof,
+): Promise<SecretChangeOutcome> {
+  return changeSecret(prisma, userId, async (tx) => {
+    const consumed = await requireProof(tx, userId, proof);
+    const { count } = await tx.totpFactor.deleteMany({
+      where: { userId, confirmedAt: { not: null } },
+    });
+    if (count !== 1) throw refuse('conflict');
+    await tx.recoveryCode.deleteMany({ where: { userId } });
+    return consumed;
+  });
+}
+
 export function regenerateRecoveryCodes(
   prisma: PrismaClient,
   { userId, proof, recoveryHmacs }: CodesRegeneration,

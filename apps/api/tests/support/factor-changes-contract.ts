@@ -136,6 +136,34 @@ export function describeFactorChangesContract(name: string, subject: () => Accou
       });
     });
 
+    it('retrait : facteur et codes effacés, une seule fois', async () => {
+      const { store, seed } = subject();
+      const recoveryHmacs = [hmac(), hmac()];
+      const { id } = await seed({ passwordHash: TEST_PHC, factor: randomFactor(), recoveryHmacs });
+      const [first, second] = await store.unusedRecoveryCodes(id);
+      const outcomes = await Promise.all(
+        [first, second].map((code) =>
+          store.disableFactor(id, { method: 'recovery', codeId: code?.id ?? '' }),
+        ),
+      );
+      expect(statuses(outcomes)).toEqual(['done', 'proof-refused']);
+      expect(await store.confirmedFactor(id)).toBeNull();
+      expect(await store.unusedRecoveryCodes(id)).toHaveLength(0);
+    });
+
+    it('deux changements de mot de passe simultanés : un seul', async () => {
+      const { store, seed, setStatus } = subject();
+      const { id } = await seed({ passwordHash: TEST_PHC });
+      const next = TEST_PHC.replace('A$A', 'B$A');
+      const results = await Promise.all([
+        store.changePassword(id, TEST_PHC, next),
+        store.changePassword(id, TEST_PHC, next),
+      ]);
+      expect(results.sort()).toEqual([false, true]);
+      await setStatus(id, 'DISABLED');
+      expect(await store.changePassword(id, next, TEST_PHC)).toBe(false);
+    });
+
     it('collision de codes de secours : issue propre, rien n’est modifié', async () => {
       const { store, seed } = subject();
       const { id } = await seed({

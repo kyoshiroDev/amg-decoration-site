@@ -9,14 +9,14 @@ import type {
   StoredCode,
   StoredFactor,
 } from './account-store.js';
-import { consumeFactorProof, withLockedAccount } from './account-transactions.js';
+import { changePassword, consumeFactorProof, withLockedAccount } from './account-transactions.js';
 import {
   activateAccount,
   findActivationLink,
   revokeActivationLink,
 } from './activation-transactions.js';
 import type { ActivationLink, ActivationOutcome, ActivationRequest } from './activation.js';
-import { enrollFactor, regenerateRecoveryCodes } from './factor-transactions.js';
+import { disableFactor, enrollFactor, regenerateRecoveryCodes } from './factor-transactions.js';
 import type { CodesRegeneration, FactorEnrollment, SecretChangeOutcome } from './secret-change.js';
 
 const ACCOUNT_FIELDS = {
@@ -104,6 +104,14 @@ export class PrismaAccountStore implements AccountStore {
 
   regenerateRecoveryCodes(regeneration: CodesRegeneration): Promise<SecretChangeOutcome> {
     return regenerateRecoveryCodes(this.#prisma, regeneration);
+  }
+
+  disableFactor(userId: string, proof: FactorProof): Promise<SecretChangeOutcome> {
+    return disableFactor(this.#prisma, userId, proof);
+  }
+
+  changePassword(userId: string, from: string, to: string): Promise<boolean> {
+    return changePassword(this.#prisma, userId, from, to);
   }
 
   findActivationLink(

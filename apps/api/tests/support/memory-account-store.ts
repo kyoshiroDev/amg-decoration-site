@@ -163,6 +163,23 @@ export class MemoryAccountStore implements AccountStore {
     return Promise.resolve({ status: 'done', consumed });
   }
 
+  disableFactor(userId: string, proof: FactorProof): Promise<SecretChangeOutcome> {
+    const account = this.#active(userId);
+    if (account === null) return Promise.resolve({ status: 'conflict' });
+    const consumed = this.#consume(account, proof);
+    if (consumed === null) return Promise.resolve({ status: 'proof-refused' });
+    account.factor = null;
+    account.recoveryCodes = [];
+    return Promise.resolve({ status: 'done', consumed });
+  }
+
+  changePassword(userId: string, from: string, to: string): Promise<boolean> {
+    const account = this.#active(userId);
+    if (account?.passwordHash !== from) return Promise.resolve(false);
+    account.passwordHash = to;
+    return Promise.resolve(true);
+  }
+
   findActivationLink(
     tokenHash: Buffer<ArrayBuffer>,
     audience: Account['role'],

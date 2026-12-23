@@ -69,6 +69,16 @@ describe('securityEventSchema', () => {
       details: { audience: 'ADMIN', replaced: false, context: 'activation' },
     },
     {
+      type: 'MFA_RESET',
+      ...base,
+      details: { audience: 'CLIENT', by: 'self', verified: null },
+    },
+    {
+      type: 'MFA_RESET',
+      ...base,
+      details: { audience: 'ADMIN', by: 'operator', verified: 'callback' },
+    },
+    {
       type: 'RECOVERY_CODES_REGENERATED',
       ...base,
       details: { audience: 'CLIENT', count: 10, reason: 'enrollment' },
@@ -140,6 +150,14 @@ describe('securityEventSchema', () => {
   });
 
   it.each([
+    [
+      'une réinitialisation serveur sans vérification d’identité',
+      {
+        type: 'MFA_RESET',
+        ...base,
+        details: { audience: 'ADMIN', by: 'operator', verified: null },
+      },
+    ],
     ['un type sans schéma', { type: 'EMAIL_CHANGED', ...base, details: {} }],
     [
       'un champ inconnu dans details',
@@ -236,6 +254,7 @@ describe('securityEventSchema', () => {
       'MFA_SUCCEEDED',
       'MFA_FAILED',
       'MFA_ENROLLED',
+      'MFA_RESET',
       'RECOVERY_CODES_REGENERATED',
       'RECOVERY_CODE_USED',
       'RATE_LIMITED',
