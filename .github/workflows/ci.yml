@@ -194,16 +194,24 @@ jobs:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: docker exec -i -e PGOPTIONS='-c search_path=pg_catalog,pg_temp' "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U amg -d amg_test < libs/api/db/sql/roles.sql
       # npm run (pas nx) : aucune dépendance de cible, donc pas de `prisma generate` avec DB_* partielles.
-      - name: Tests d'intégration (rôles de l'API et du journal, Redis)
+      - name: Tests d'intégration de la base (@amg/api-db)
+        id: integration-db
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: '5432'
+          DB_NAME: amg_test
+        run: npm run test:integration -w @amg/api-db
+      # Lancée même si l'étape précédente échoue (diagnostic complet, le job reste rouge), mais pas
+      # après une annulation ni un échec de la préparation (étape précédente alors ignorée).
+      - name: Tests d'intégration de l'API (rôles de l'API et du journal, Redis)
+        if: ${{ !cancelled() && steps.integration-db.outcome != 'skipped' }}
         env:
           DB_HOST: 127.0.0.1
           DB_PORT: '5432'
           DB_NAME: amg_test
           REDIS_HOST: 127.0.0.1
           REDIS_PORT: '6379'
-        run: |
-          npm run test:integration -w @amg/api-db
-          npm run test:integration -w @amg/api
+        run: npm run test:integration -w @amg/api
 
   e2e:
     name: Tests e2e + accessibilité

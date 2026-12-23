@@ -142,7 +142,7 @@ COPY apps/api/docker/check-deps.mjs /tmp/check-deps.mjs
 RUN node /tmp/check-deps.mjs libs/api/db node_modules/prisma
 
 # Image de l'API : Node 24 sans shell ni gestionnaire de paquets, utilisateur non root 65532.
-FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:675c532423b908f9e56f9d60a4e62309b63cd2a3175acb90a46b96f7ee68e121 AS api
+FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:5fdb66b60fd1637afb585b529db7d4a3c58df77d6deecae93e6fb918844497fe AS api
 # Valeur d'exemple : la CI la remplace par l'adresse réelle du dépôt (deploy.yml, labels de build-push).
 LABEL org.opencontainers.image.source="https://github.com/PROPRIETAIRE/DEPOT" \
       org.opencontainers.image.description="AMG Décoration : API des CRM (NestJS)"
@@ -178,7 +178,7 @@ CMD ["--enable-source-maps", "apps/api/dist/main.js"]
 # Image des migrations : même base, CLI Prisma, schéma, migrations et configuration du CLI.
 # Le moteur de schéma est désigné explicitement : sans shell, Prisma ne peut pas sonder la version
 # d'OpenSSL de l'image. Aucun accès réseau sortant (réseau `data` interne), télémétrie coupée.
-FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:675c532423b908f9e56f9d60a4e62309b63cd2a3175acb90a46b96f7ee68e121 AS migrate
+FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:5fdb66b60fd1637afb585b529db7d4a3c58df77d6deecae93e6fb918844497fe AS migrate
 LABEL org.opencontainers.image.source="https://github.com/PROPRIETAIRE/DEPOT" \
       org.opencontainers.image.description="AMG Décoration : migrations Prisma de l'API (conteneur ponctuel)"
 ENV NODE_ENV=production \

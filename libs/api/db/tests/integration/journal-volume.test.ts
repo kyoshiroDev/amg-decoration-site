@@ -131,10 +131,16 @@ function sorts(node: unknown): { type: unknown; kib: unknown }[] {
 
 describe('empreinte du journal par mois civil', () => {
   let journal: pg.Client;
+  /** Lignes attendues : celles du modèle (laissées par les autres fichiers de tests) et l'année. */
+  let expectedRows = Number.NaN;
 
   beforeAll(async () => {
     const owner = await connectAs(SUPERUSER_ROLE, { database: YEAR_DATABASE });
     try {
+      const { rows } = await owner.query<{ n: number }>(
+        'SELECT pg_catalog.count(*)::int4 AS n FROM public.security_events',
+      );
+      expectedRows = (rows[0]?.n ?? Number.NaN) + YEAR_ROWS;
       // Superutilisateur en mode réplique : seul moyen de dater des événements dans le passé.
       await owner.query(`SET session_replication_role = 'replica'`);
       await owner.query(
@@ -161,7 +167,7 @@ describe('empreinte du journal par mois civil', () => {
         ?.statement_timeout;
     expect(await timeout(journal)).toBe('5s');
     const first = await fingerprint(journal);
-    expect(first).toMatch(new RegExp(`^${String(YEAR_ROWS)} [0-9a-f-]{36} [0-9a-f]{32}$`));
+    expect(first).toMatch(new RegExp(`^${String(expectedRows)} [0-9a-f-]{36} [0-9a-f]{32}$`));
     expect(await timeout(journal)).toBe('30min');
     const other = await connectAs(JOURNAL_ROLE, { database: YEAR_DATABASE });
     try {
