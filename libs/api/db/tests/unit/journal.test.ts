@@ -38,6 +38,37 @@ describe('securityEventSchema', () => {
   it.each<SecurityEventInput>([
     { type: 'LOGOUT', ...base, details: { audience: 'ADMIN' } },
     {
+      type: 'LOGIN_SUCCEEDED',
+      ...base,
+      details: {
+        audience: 'ADMIN',
+        sessionId: SESSION_ID,
+        via: 'password',
+        secondFactor: 'totp',
+        knownDevice: true,
+      },
+    },
+    {
+      type: 'MFA_SUCCEEDED',
+      ...base,
+      details: { audience: 'CLIENT', method: 'recovery', context: 'login' },
+    },
+    {
+      type: 'MFA_FAILED',
+      ...base,
+      details: {
+        audience: 'ADMIN',
+        method: 'enrollment',
+        context: 'activation',
+        reason: 'invalid',
+      },
+    },
+    {
+      type: 'RECOVERY_CODE_USED',
+      ...base,
+      details: { audience: 'ADMIN', remaining: 9, context: 'login' },
+    },
+    {
       type: 'LOGIN_FAILED',
       ...base,
       userId: null,
@@ -87,7 +118,7 @@ describe('securityEventSchema', () => {
   });
 
   it.each([
-    ['un type sans schéma', { type: 'LOGIN_SUCCEEDED', ...base, details: {} }],
+    ['un type sans schéma', { type: 'EMAIL_CHANGED', ...base, details: {} }],
     [
       'un champ inconnu dans details',
       { type: 'LOGOUT', ...base, details: { audience: 'ADMIN', email: 'a@b.c' } },
@@ -177,8 +208,12 @@ describe('securityEventSchema', () => {
 
   it('ne sait écrire que des types de l’énumération de la base', () => {
     expect(JOURNALED_EVENT_TYPES).toEqual([
+      'LOGIN_SUCCEEDED',
       'LOGIN_FAILED',
       'ACCOUNT_LOCKED',
+      'MFA_SUCCEEDED',
+      'MFA_FAILED',
+      'RECOVERY_CODE_USED',
       'RATE_LIMITED',
       'LOGOUT',
       'SESSION_REVOKED',

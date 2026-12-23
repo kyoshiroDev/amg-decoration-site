@@ -35,7 +35,9 @@ export const AUTH_RATE_LIMITS = Object.freeze({
   mfaIp: { name: 'mfa-ip', max: 30, timeWindowMs: AUTH_WINDOW_MS },
   activationIp: { name: 'activation-ip', max: 10, timeWindowMs: AUTH_WINDOW_MS },
   activationNet: { name: 'activation-net', max: 40, timeWindowMs: AUTH_WINDOW_MS },
-}) satisfies Readonly<Record<string, KeyedLimiterSpec>>;
+  /** Connexions réussies d'un compte (clé : audience et compte, après le bon mot de passe). */
+  loginSuccess: { name: 'login-ok', max: 30, timeWindowMs: 60 * 60_000 },
+} as const) satisfies Readonly<Record<string, KeyedLimiterSpec>>;
 
 /** Aucun en-tête de compteur, ni avant ni après la limite (sauf `Retry-After` sur le 429). */
 const NO_HEADERS = {

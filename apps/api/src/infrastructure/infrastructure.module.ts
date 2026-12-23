@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import type { Infrastructure } from './infrastructure.js';
 import {
+  ACCOUNT_STORE_OVERRIDE,
   ATTEMPT_STORE,
   CLOCK,
   DEVICE_STORE,
@@ -47,6 +48,7 @@ export class InfrastructureModule {
         { provide: ONCE_STORE, useValue: infrastructure.onceStore },
         { provide: ATTEMPT_STORE, useValue: infrastructure.attemptStore },
         { provide: DEVICE_STORE, useValue: infrastructure.deviceStore },
+        { provide: ACCOUNT_STORE_OVERRIDE, useValue: infrastructure.accountStore },
         { provide: CLOCK, useValue: infrastructure.now },
         { provide: JOURNAL_BUDGET, useValue: infrastructure.journalBudget },
         { provide: JOURNAL_WRITER, useValue: infrastructure.journal },
@@ -57,6 +59,7 @@ export class InfrastructureModule {
         ONCE_STORE,
         ATTEMPT_STORE,
         DEVICE_STORE,
+        ACCOUNT_STORE_OVERRIDE,
         CLOCK,
         JOURNAL_BUDGET,
         JOURNAL_WRITER,

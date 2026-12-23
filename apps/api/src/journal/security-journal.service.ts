@@ -80,26 +80,41 @@ export class SecurityJournal {
    * Écrit l'événement si aucun de même clé ne l'a été dans la fenêtre (anti-inondation). Si
    * l'écriture échoue, la clé est libérée : le refus suivant retentera d'écrire l'événement.
    */
-  async recordOnce(key: string, event: SecurityEventInput, source: JournalSource): Promise<void> {
-    const onceKey = `${event.type}:${key}`;
+  recordOnce(key: string, event: SecurityEventInput, source: JournalSource): Promise<void> {
+    return this.#once(key, event.type, () => this.record(event, source));
+  }
+
+  /**
+   * `recordOnce` d'un chemin non authentifié, avec la réserve de l'admin. La clé ne doit rien révéler
+   * de l'existence du compte (même décision pour une adresse inconnue).
+   */
+  recordAnonymousOnce(
+    key: string,
+    request: object,
+    event: SecurityEventInput,
+    targetsAdmin: boolean,
+  ): Promise<void> {
+    return this.#once(key, event.type, () => this.recordAnonymous(request, event, targetsAdmin));
+  }
+
+  async #once(
+    key: string,
+    type: SecurityEventInput['type'],
+    write: () => Promise<JournalOutcome>,
+  ): Promise<void> {
+    const onceKey = `${type}:${key}`;
     let first: boolean;
     try {
       first = await this.once.claim(onceKey, REPEATED_EVENT_WINDOW_MS);
     } catch {
-      logger.warn({
-        message: 'Journal de sécurité : anti-répétition indisponible',
-        type: event.type,
-      });
+      logger.warn({ message: 'Journal de sécurité : anti-répétition indisponible', type });
       return;
     }
-    if (!first || (await this.record(event, source)) !== 'failed') return;
+    if (!first || (await write()) !== 'failed') return;
     try {
       await this.once.release(onceKey);
     } catch {
-      logger.warn({
-        message: 'Journal de sécurité : clé d’anti-répétition non libérée',
-        type: event.type,
-      });
+      logger.warn({ message: 'Journal de sécurité : clé d’anti-répétition non libérée', type });
     }
   }
 

@@ -42,6 +42,9 @@ const common = {
   device: z.string().min(1).max(DEVICE_LABEL_MAX_LENGTH).nullable(),
 };
 
+/** Contexte d'une vérification du second facteur (ADR-0024, section 9). */
+const FACTOR_CONTEXTS = ['login', 'reauth', 'enrollment', 'disable', 'regenerate'] as const;
+
 const suppressedCount = z.number().int().max(JOURNAL_SUPPRESSED_MAX);
 
 /** Limiteur dépassé, ou synthèse horaire du budget du journal (ADR-0024, section 9). */
@@ -71,6 +74,17 @@ const rateLimitedDetails = z.discriminatedUnion('limiter', [
 /** Événements que l'API sait écrire, avec le contenu exact de `details`. */
 export const securityEventSchema = z.discriminatedUnion('type', [
   z.strictObject({
+    type: z.literal('LOGIN_SUCCEEDED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      sessionId: journalSessionIdSchema,
+      via: z.enum(['password', 'activation']),
+      secondFactor: z.enum(['none', 'totp', 'recovery', 'enrollment']),
+      knownDevice: z.boolean(),
+    }),
+  }),
+  z.strictObject({
     type: z.literal('LOGIN_FAILED'),
     ...common,
     details: z.strictObject({
@@ -96,6 +110,36 @@ export const securityEventSchema = z.discriminatedUnion('type', [
       scope: z.enum(['account', 'device', 'ip-account', 'link']),
       attempts: z.number().int().min(1).max(10_000),
       lockSeconds: z.number().int().min(0).max(86_400),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal('MFA_SUCCEEDED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      method: z.enum(['totp', 'recovery']),
+      context: z.enum(FACTOR_CONTEXTS),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal('MFA_FAILED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      method: z.enum(['totp', 'recovery', 'enrollment']),
+      context: z.enum([...FACTOR_CONTEXTS, 'activation']),
+      /** `replay` : code déjà accepté ; `locked` : compteur bloqué, code non vérifié. */
+      reason: z.enum(['invalid', 'replay', 'locked']),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal('RECOVERY_CODE_USED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      /** Codes encore utilisables après celui-ci. */
+      remaining: z.number().int().min(0).max(10),
+      context: z.enum(FACTOR_CONTEXTS),
     }),
   }),
   z.strictObject({

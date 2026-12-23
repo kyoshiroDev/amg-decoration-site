@@ -5,6 +5,7 @@
 import { Logger } from '@nestjs/common';
 import { createPrismaClient, type JournalWriter } from '@amg/api-db';
 import type { Redis } from 'ioredis';
+import type { AccountStore } from '../auth/account/account-store.js';
 import { RedisThrottleStore } from '../auth/throttle/redis-throttle-store.js';
 import type { AttemptStore, DeviceStore } from '../auth/throttle/throttle.types.js';
 import type { LoadedApiConfig } from '../config/config.module.js';
@@ -25,6 +26,8 @@ export interface Infrastructure {
   readonly onceStore: OnceStore;
   readonly attemptStore: AttemptStore;
   readonly deviceStore: DeviceStore;
+  /** Comptes ; `null` : base de la configuration (toujours, hors des tests HTTP). */
+  readonly accountStore: AccountStore | null;
   readonly journal: JournalWriter;
   readonly journalBudget: JournalBudgetStore;
   /** Horloge de l'API, la même que celle des magasins. */
@@ -83,6 +86,7 @@ export function createInfrastructure(config: LoadedApiConfig): Infrastructure {
     onceStore: store,
     attemptStore: throttle,
     deviceStore: throttle,
+    accountStore: null,
     now: Date.now,
     journalBudget: new RedisJournalBudget({ redis, keyPrefix }),
     journal,

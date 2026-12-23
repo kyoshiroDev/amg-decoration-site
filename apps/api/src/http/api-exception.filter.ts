@@ -8,10 +8,12 @@ import {
   type ArgumentsHost,
   type ExceptionFilter,
 } from '@nestjs/common';
+import type { ErrorResponse, ReauthRequiredResponse } from '@amg/shared-schemas';
 import type { FastifyReply } from 'fastify';
 import { ReauthRequiredError } from '../access/recent-auth.guard.js';
 import { Argon2QueueFullError } from '../auth/password/argon2-queue.js';
 import { SessionStoreUnavailableError } from '../session/session.types.js';
+import { ApiError } from './api-error.js';
 import { REAUTH_REQUIRED_BODY, errorBody } from './error-bodies.js';
 
 const logger = new Logger('Http');
@@ -19,6 +21,7 @@ const logger = new Logger('Http');
 /** Code HTTP : 503 si le magasin de sessions est indisponible ou la file Argon2id pleine, 500 par défaut. */
 export function statusOf(exception: unknown): number {
   if (exception instanceof HttpException) return exception.getStatus();
+  if (exception instanceof ApiError) return exception.status;
   if (exception instanceof ReauthRequiredError) return 403;
   if (exception instanceof SessionStoreUnavailableError) return 503;
   if (exception instanceof Argon2QueueFullError) return 503;
@@ -45,7 +48,16 @@ export class ApiExceptionFilter implements ExceptionFilter {
     if (exception instanceof Argon2QueueFullError) {
       void reply.header('retry-after', String(exception.retryAfterSeconds));
     }
-    const reauth = exception instanceof ReauthRequiredError;
-    void reply.code(status).send(reauth ? REAUTH_REQUIRED_BODY : errorBody(status));
+    if (exception instanceof ApiError && exception.retryAfterSeconds !== null) {
+      void reply.header('retry-after', String(exception.retryAfterSeconds));
+    }
+    void reply.code(status).send(bodyOf(exception, status));
   }
+}
+
+function bodyOf(exception: unknown, status: number): ErrorResponse | ReauthRequiredResponse {
+  if (exception instanceof ReauthRequiredError) return REAUTH_REQUIRED_BODY;
+  const body = errorBody(status);
+  if (!(exception instanceof ApiError) || exception.publicMessage === null) return body;
+  return { ...body, message: exception.publicMessage };
 }
