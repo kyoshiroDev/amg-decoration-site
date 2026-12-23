@@ -381,7 +381,8 @@ Points que la conception ne tranchait pas, ou où le code est plus strict qu'ell
 - Redis injoignable : le budget du journal se replie sur 100 lignes par jour et par processus.
 - File Argon2id pleine : `Retry-After: 5`. La ré-empreinte à la connexion est reportée au lieu d'attendre une place.
 - Alerte de blocage de compte : décidée et marquée dans Redis, rien n'est envoyé avant le lot 5.
-- Travail différé (alerte, réserve de l'admin) : lancé une seule fois à l'envoi de la réponse ou à la coupure du client, la première des deux ; aussitôt si le client est déjà parti (section 4).
+- Travail différé (alerte, réserve de l'admin) : lancé une seule fois à l'envoi de la réponse ou à la coupure du client, la première des deux ; aussitôt si le client est déjà parti (section 4). **Limite connue** (contre-audit `securite`, mineur) : si un client envoie plusieurs requêtes d'un coup sur le même socket (pipelining HTTP/1.1) puis le coupe, seule la tâche d'une requête s'exécute. Il faut pour cela parler directement à l'API, que seul Traefik atteint. Correction prévue au lot 5 : tenir compte aussi de la fermeture du socket de la requête.
+- **Limites connues de la ré-authentification** (mineures) : deux ré-authentifications justes et simultanées peuvent déconnecter le navigateur (la réponse perdante efface le cookie) ; si Redis tombe pendant cinq essais en cours, la session reste ouverte mais refuse toute ré-authentification jusqu'à une nouvelle connexion. À reprendre au lot 5 ; les apps désactivent en plus le bouton pendant l'envoi.
 - Essai de session réservé avant toute vérification, 5 au plus même en rafale, un seul corps de refus par opération ; essai non vérifié rendu (section 6).
 - `targetsAdmin` d'un échec anonyme ne vaut que sur l'hôte de l'atelier.
 
