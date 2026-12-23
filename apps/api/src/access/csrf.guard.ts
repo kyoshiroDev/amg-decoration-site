@@ -2,8 +2,8 @@
 // HEAD, trois contrôles cumulés, tous évalués : jeton synchroniseur `X-CSRF-Token` (dérivé du jeton
 // de session, comparé en temps constant), `Sec-Fetch-Site: same-origin`, `Origin` exactement égal à
 // l'origine configurée de l'hôte servi (`null` refusé). Un seul manque : 403 générique, journalisé
-// (une fois par session et par fenêtre). Route publique (sans session, connexion au lot 4) : les
-// deux contrôles d'en-têtes seulement.
+// (une fois par session et par fenêtre). Route publique : mêmes contrôles, le jeton étant dérivé du
+// cookie pré-session (`@PreSession()`, ADR-0024) ; sans ce décorateur, elle est refusée.
 import {
   ForbiddenException,
   Inject,
@@ -17,8 +17,9 @@ import type { CSRF_CHECKS } from '@amg/api-db';
 import { clientIp, deviceLabel } from '../http/client-info.js';
 import { SecurityJournal } from '../journal/security-journal.service.js';
 import { csrfTokenMatches } from '../session/session-token.js';
-import { IS_PUBLIC } from './access.decorators.js';
+import { IS_PUBLIC, PRE_SESSION } from './access.decorators.js';
 import { SERVED_HOSTS } from './access.tokens.js';
+import { preSessionCsrfMatches } from './pre-session.js';
 import { requestAudience, requestSession } from './request-access.js';
 import type { ServedHosts } from './served-hosts.js';
 
@@ -44,17 +45,14 @@ export class CsrfGuard implements CanActivate {
 
     const failed: (typeof CSRF_CHECKS)[number][] = [];
     const session = requestSession(request);
-    const isPublic =
-      this.reflector.getAllAndOverride<boolean | undefined>(IS_PUBLIC, [
-        context.getHandler(),
-        context.getClass(),
-      ]) === true;
-    if (
-      !isPublic &&
-      (session === undefined || !csrfTokenMatches(session.token, request.headers[CSRF_HEADER]))
-    ) {
-      failed.push('token');
-    }
+    const isPublic = this.#declared(context, IS_PUBLIC);
+    // Écriture publique non déclarée : aucun jeton possible, refusée quoi qu'elle présente.
+    if (isPublic && !this.#declared(context, PRE_SESSION)) throw new ForbiddenException();
+    const received = request.headers[CSRF_HEADER];
+    const tokenMatches = isPublic
+      ? preSessionCsrfMatches(request, audience, received)
+      : session !== undefined && csrfTokenMatches(session.token, received);
+    if (!tokenMatches) failed.push('token');
     if (request.headers['sec-fetch-site'] !== 'same-origin') failed.push('fetch-site');
     if (request.headers.origin !== this.hosts.origin(audience)) failed.push('origin');
     if (failed.length === 0) return true;
@@ -70,5 +68,10 @@ export class CsrfGuard implements CanActivate {
       });
     }
     throw new ForbiddenException();
+  }
+
+  #declared(context: ExecutionContext, key: string): boolean {
+    const targets = [context.getHandler(), context.getClass()];
+    return this.reflector.getAllAndOverride<boolean | undefined>(key, targets) === true;
   }
 }

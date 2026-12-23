@@ -12,6 +12,7 @@ import {
 import type { Infrastructure } from './infrastructure.js';
 import {
   ATTEMPT_STORE,
+  CLOCK,
   DEVICE_STORE,
   JOURNAL_WRITER,
   ONCE_STORE,
@@ -45,10 +46,11 @@ export class InfrastructureModule {
         { provide: ONCE_STORE, useValue: infrastructure.onceStore },
         { provide: ATTEMPT_STORE, useValue: infrastructure.attemptStore },
         { provide: DEVICE_STORE, useValue: infrastructure.deviceStore },
+        { provide: CLOCK, useValue: infrastructure.now },
         { provide: JOURNAL_WRITER, useValue: infrastructure.journal },
         InfrastructureLifecycle,
       ],
-      exports: [SESSION_STORE, ONCE_STORE, ATTEMPT_STORE, DEVICE_STORE, JOURNAL_WRITER],
+      exports: [SESSION_STORE, ONCE_STORE, ATTEMPT_STORE, DEVICE_STORE, CLOCK, JOURNAL_WRITER],
     };
   }
 }

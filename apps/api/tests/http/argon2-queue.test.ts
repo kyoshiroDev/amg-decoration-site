@@ -4,7 +4,7 @@ import 'reflect-metadata';
 import { Controller, HttpCode, Inject, Module, Post } from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Public } from '../../src/access/access.decorators.js';
+import { PreSession, Public } from '../../src/access/access.decorators.js';
 import { AppModule } from '../../src/app.module.js';
 import {
   ARGON2_CONCURRENCY,
@@ -19,6 +19,7 @@ let reservedAttempts = 0;
 
 @Controller('admin/test-argon2')
 @Public()
+@PreSession()
 class QueueTestController {
   constructor(@Inject(ARGON2_QUEUE) private readonly queue: Argon2Queue) {}
 

@@ -83,6 +83,17 @@ export interface SessionRecord {
   readonly knownDevice: boolean;
 }
 
+/** Horloge de l'API, en millisecondes (injectée, avancée à la main par les tests). */
+export type Clock = () => number;
+
+/** Une authentification est « récente » pendant 5 minutes. */
+export const RECENT_AUTH_WINDOW_MS = 5 * MINUTE;
+
+/** Fin (exclue) de la fenêtre des opérations sensibles. */
+export function recentAuthUntil(record: SessionRecord): number {
+  return record.authenticatedAt + RECENT_AUTH_WINDOW_MS;
+}
+
 /** Échéance d'inactivité d'une session (prolongée à chaque requête), bornée par l'échéance absolue. */
 export function idleExpiresAt(record: SessionRecord): number {
   return Math.min(record.lastSeenAt + record.idleTimeoutMs, record.absoluteExpiresAt);

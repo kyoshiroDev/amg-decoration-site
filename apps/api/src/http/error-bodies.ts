@@ -3,7 +3,7 @@
 // pour une route inconnue, une route de l'autre audience et un hôte inconnu ; 401 et 403 non
 // énumérants (même corps quelle que soit la raison du refus).
 import { STATUS_CODES } from 'node:http';
-import type { ErrorResponse } from '@amg/shared-schemas';
+import type { ErrorResponse, ReauthRequiredResponse } from '@amg/shared-schemas';
 
 const MESSAGES: Readonly<Record<number, string>> = {
   400: 'Requête invalide',
@@ -17,6 +17,14 @@ const MESSAGES: Readonly<Record<number, string>> = {
   500: 'Erreur interne',
   503: 'Service momentanément indisponible',
 };
+
+/** Route sensible sans authentification récente : l'application demande une ré-authentification. */
+export const REAUTH_REQUIRED_BODY: ReauthRequiredResponse = Object.freeze({
+  statusCode: 403,
+  error: 'Forbidden',
+  message: 'Ré-authentification requise',
+  code: 'REAUTH_REQUIRED',
+});
 
 /** Corps de l'erreur `status` (500 pour un code hors des erreurs HTTP). */
 export function errorBody(status: number): ErrorResponse {

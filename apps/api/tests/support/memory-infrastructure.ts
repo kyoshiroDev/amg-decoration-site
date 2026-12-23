@@ -50,6 +50,7 @@ export function memoryInfrastructure(clock = new TestClock()): MemoryInfrastruct
     onceStore: store,
     attemptStore: throttle,
     deviceStore: throttle,
+    now: clock.now,
     journal: journal.writer,
     rateLimitRedis: null,
     start: () => undefined,

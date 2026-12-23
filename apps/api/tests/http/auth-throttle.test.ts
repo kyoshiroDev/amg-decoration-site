@@ -7,7 +7,7 @@ import { Controller, HttpCode, Module, Post, Req, Res } from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Public } from '../../src/access/access.decorators.js';
+import { PreSession, Public } from '../../src/access/access.decorators.js';
 import { deviceCookie, setDeviceCookie } from '../../src/access/device-cookies.js';
 import { AppModule } from '../../src/app.module.js';
 import { AuthThrottle } from '../../src/auth/throttle/auth-throttle.service.js';
@@ -18,7 +18,7 @@ import {
 } from '../support/memory-infrastructure.js';
 import { loadTestConfig } from '../support/test-config.js';
 import { createTestApp } from './app.js';
-import { ADMIN_SAME_ORIGIN } from './test-routes.module.js';
+import { ADMIN_PRE_SESSION_COOKIE, ADMIN_SAME_ORIGIN } from './test-routes.module.js';
 
 const USER = randomUUID();
 const ACCOUNT = randomBytes(32).toString('hex');
@@ -29,6 +29,7 @@ let claimedBeforeResponse = false;
 
 @Controller('admin/test-throttle')
 @Public()
+@PreSession()
 class ThrottleTestController {
   constructor(private readonly throttle: AuthThrottle) {}
 
@@ -84,7 +85,9 @@ const post = (path: string, options: { cookie?: string; remoteAddress?: string }
     remoteAddress: options.remoteAddress ?? '203.0.113.7',
     headers: {
       ...ADMIN_SAME_ORIGIN,
-      ...(options.cookie === undefined ? {} : { cookie: options.cookie }),
+      ...(options.cookie === undefined
+        ? {}
+        : { cookie: `${ADMIN_PRE_SESSION_COOKIE}; ${options.cookie}` }),
     },
   });
 

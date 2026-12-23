@@ -15,7 +15,12 @@ import { clientIp, deviceLabel } from '../http/client-info.js';
 import { SESSION_STORE } from '../infrastructure/tokens.js';
 import { SecurityJournal } from '../journal/security-journal.service.js';
 import { deriveCsrfToken } from './session-token.js';
-import { idleExpiresAt, type SessionRecord, type SessionStore } from './session.types.js';
+import {
+  idleExpiresAt,
+  recentAuthUntil,
+  type SessionRecord,
+  type SessionStore,
+} from './session.types.js';
 
 const iso = (millis: number): string => new Date(millis).toISOString();
 
@@ -45,6 +50,7 @@ export class SessionRoutes {
       lastSeenAt: iso(record.lastSeenAt),
       idleExpiresAt: iso(idleExpiresAt(record)),
       absoluteExpiresAt: iso(record.absoluteExpiresAt),
+      recentAuthUntil: iso(recentAuthUntil(record)),
       csrfToken: deriveCsrfToken(session.token),
     };
   }
@@ -90,7 +96,10 @@ export class SessionRoutes {
     }
   }
 
-  /** Déconnexion : session révoquée côté serveur, cookie effacé, événement `LOGOUT`. */
+  /**
+   * Déconnexion : session révoquée côté serveur, cookie effacé, événement `LOGOUT`. Session en
+   * attente (connexion abandonnée) : aucun événement, elle n'a jamais été ouverte.
+   */
   async logout(
     session: AuthenticatedAccess,
     request: FastifyRequest,
@@ -98,6 +107,7 @@ export class SessionRoutes {
   ): Promise<void> {
     await this.store.revoke(session.token, session.audience);
     clearSessionCookie(reply, session.audience);
+    if (session.record.stage !== 'AUTHENTICATED') return;
     await this.journal.record({
       type: 'LOGOUT',
       userId: session.record.userId,

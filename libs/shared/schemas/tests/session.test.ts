@@ -24,6 +24,7 @@ describe('schémas des sessions', () => {
         lastSeenAt: SUMMARY.lastSeenAt,
         idleExpiresAt: '2026-11-28T10:05:00.000Z',
         absoluteExpiresAt: '2026-12-11T10:00:00.000Z',
+        recentAuthUntil: '2026-11-27T10:05:00.000Z',
         csrfToken: 'a'.repeat(43),
       }).success,
     ).toBe(true);

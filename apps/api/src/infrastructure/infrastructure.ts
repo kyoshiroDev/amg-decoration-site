@@ -10,7 +10,7 @@ import type { AttemptStore, DeviceStore } from '../auth/throttle/throttle.types.
 import type { LoadedApiConfig } from '../config/config.module.js';
 import { createRedisClient, redisKeyPrefix } from '../redis/redis-client.js';
 import { RedisSessionStore } from '../session/redis-session-store.js';
-import type { OnceStore, SessionStore } from '../session/session.types.js';
+import type { Clock, OnceStore, SessionStore } from '../session/session.types.js';
 
 /** Connexions du pool du journal (un INSERT bref par événement). */
 export const JOURNAL_POOL_MAX = 2;
@@ -24,6 +24,8 @@ export interface Infrastructure {
   readonly attemptStore: AttemptStore;
   readonly deviceStore: DeviceStore;
   readonly journal: JournalWriter;
+  /** Horloge de l'API, la même que celle des magasins. */
+  readonly now: Clock;
   /** Magasin de la limitation de débit ; `null` : mémoire du processus (tests seulement). */
   readonly rateLimitRedis: Redis | null;
   /** Lance les connexions en arrière-plan (aucune n'est exigée pour démarrer). */
@@ -78,6 +80,7 @@ export function createInfrastructure(config: LoadedApiConfig): Infrastructure {
     onceStore: store,
     attemptStore: throttle,
     deviceStore: throttle,
+    now: Date.now,
     journal,
     rateLimitRedis: redis,
     start: () => {
