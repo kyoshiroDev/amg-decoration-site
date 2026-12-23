@@ -8,7 +8,7 @@
 // déclaré ici ne peut pas être écrit (chaque lot ajoute les siens). Aucune donnée de projet, aucun
 // secret, aucun jeton : identifiants, motifs et compteurs seulement.
 import { z } from 'zod';
-import type { PrismaClient, SecurityEventType } from './generated/prisma/client.js';
+import { SecurityEventType, type PrismaClient } from './generated/prisma/client.js';
 
 /** Audience d'une session : atelier (`ADMIN`) ou espace client (`CLIENT`). */
 export const journalAudienceSchema = z.enum(['ADMIN', 'CLIENT']);
@@ -27,6 +27,9 @@ export const journalActivationPurposeSchema = z.enum([
 /** Contrôles CSRF manquants (ADR-0023, « Exposition HTTP »). */
 export const CSRF_CHECKS = ['token', 'fetch-site', 'origin'] as const;
 
+/** Événements supprimés par le budget du journal comptés au plus dans une synthèse. */
+export const JOURNAL_SUPPRESSED_MAX = 10_000_000;
+
 /** Appareil approximatif (famille de navigateur et de système), jamais l'en-tête brut. */
 export const DEVICE_LABEL_MAX_LENGTH = 64;
 
@@ -39,8 +42,67 @@ const common = {
   device: z.string().min(1).max(DEVICE_LABEL_MAX_LENGTH).nullable(),
 };
 
+const suppressedCount = z.number().int().max(JOURNAL_SUPPRESSED_MAX);
+
+/** Limiteur dépassé, ou synthèse horaire du budget du journal (ADR-0024, section 9). */
+const rateLimitedDetails = z.discriminatedUnion('limiter', [
+  z.strictObject({
+    limiter: z.enum([
+      'login-ip',
+      'login-net',
+      'login-success',
+      'mfa-ip',
+      'activation-ip',
+      'activation-net',
+    ]),
+    audience: journalAudienceSchema,
+  }),
+  z.strictObject({
+    limiter: z.literal('journal-budget'),
+    /** Type dont des événements n'ont pas été écrits pendant l'heure `hour`. */
+    suppressedType: z.enum(SecurityEventType),
+    suppressed: suppressedCount.min(1),
+    /** Dont ceux qui visaient l'admin. */
+    adminSuppressed: suppressedCount.min(0),
+    hour: z.iso.datetime(),
+  }),
+]);
+
 /** Événements que l'API sait écrire, avec le contenu exact de `details`. */
 export const securityEventSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('LOGIN_FAILED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      reason: z.enum([
+        'unknown-account',
+        'wrong-password',
+        'no-password',
+        'disabled',
+        'wrong-audience',
+        'locked',
+      ]),
+      /** Témoin d'appareil valide pour ce compte. */
+      knownDevice: z.boolean(),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal('ACCOUNT_LOCKED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      factor: z.enum(['password', 'totp', 'recovery', 'enrollment']),
+      scope: z.enum(['account', 'device', 'ip-account', 'link']),
+      attempts: z.number().int().min(1).max(10_000),
+      lockSeconds: z.number().int().min(0).max(86_400),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal('RATE_LIMITED'),
+    ...common,
+    details: rateLimitedDetails,
+  }),
   z.strictObject({
     type: z.literal('LOGOUT'),
     ...common,

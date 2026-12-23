@@ -14,6 +14,7 @@ import {
   ATTEMPT_STORE,
   CLOCK,
   DEVICE_STORE,
+  JOURNAL_BUDGET,
   JOURNAL_WRITER,
   ONCE_STORE,
   SESSION_STORE,
@@ -47,10 +48,19 @@ export class InfrastructureModule {
         { provide: ATTEMPT_STORE, useValue: infrastructure.attemptStore },
         { provide: DEVICE_STORE, useValue: infrastructure.deviceStore },
         { provide: CLOCK, useValue: infrastructure.now },
+        { provide: JOURNAL_BUDGET, useValue: infrastructure.journalBudget },
         { provide: JOURNAL_WRITER, useValue: infrastructure.journal },
         InfrastructureLifecycle,
       ],
-      exports: [SESSION_STORE, ONCE_STORE, ATTEMPT_STORE, DEVICE_STORE, CLOCK, JOURNAL_WRITER],
+      exports: [
+        SESSION_STORE,
+        ONCE_STORE,
+        ATTEMPT_STORE,
+        DEVICE_STORE,
+        CLOCK,
+        JOURNAL_BUDGET,
+        JOURNAL_WRITER,
+      ],
     };
   }
 }

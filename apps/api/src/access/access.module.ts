@@ -4,6 +4,7 @@
 import { Global, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { API_CONFIG, type LoadedApiConfig } from '../config/config.module.js';
+import { JournalSynthesis } from '../journal/journal-synthesis.service.js';
 import { SecurityJournal } from '../journal/security-journal.service.js';
 import { SERVED_HOSTS } from './access.tokens.js';
 import { CsrfGuard } from './csrf.guard.js';
@@ -21,6 +22,7 @@ import { SessionGuard } from './session.guard.js';
       inject: [API_CONFIG],
     },
     SecurityJournal,
+    JournalSynthesis,
     { provide: APP_GUARD, useClass: HostGuard },
     { provide: APP_GUARD, useClass: SessionGuard },
     { provide: APP_GUARD, useClass: CsrfGuard },

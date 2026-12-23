@@ -552,6 +552,10 @@ case "$1" in
       *rolcanlogin*) echo "${STUB_LOGIN:-f}" ;;
       *to_regprocedure*) echo "${STUB_GUARDS:-t t}" ;;
       *'select amg_guard.security_events_settled_violation()'*) echo "${STUB_JOURNAL:-}" ;;
+      *n_tup_ins*)
+        [ "${STUB_VOLUME:-}" != erreur ] || exit 1
+        [ -z "${STUB_VOLUME:-}" ] || echo "$STUB_VOLUME"
+        ;;
     esac
     ;;
 esac
@@ -564,6 +568,7 @@ run_watch() { # $1 1 pour tenir le verrou de l'environnement (fenêtre en cours)
   shift
   rm -rf "$w"
   mkdir -p "$w/amg/secrets" "$w/amg/logs" "$w/amg/staging/compose" "$w/cg"
+  [ -z "${JOURNAL_SAMPLES:-}" ] || printf '%b' "$JOURNAL_SAMPLES" >"$w/amg/logs/.watch-journal-staging"
   printf 'HC_WATCH_URL=https://hc.invalid/x\nTRAEFIK_CONTAINER=traefik\n' >"$w/amg/secrets/watch.env"
   printf 'AMG_PROJECT=amg-staging\nAMG_ENV=staging\nAMG_EDGE_NETWORK=amg_edge_staging\nTRUSTED_PROXY=198.51.100.0/24\nAPI_IMAGE=ghcr.io/p/amg-api\nAPI_DIGEST=%s\n' \
     "$API_D" >"$w/amg/staging/amg.env"
@@ -603,6 +608,61 @@ run_watch 0 STUB_GUARDS='t f'
 check "watch : fonction de l'état stabilisé absente (ancien roles.sql) signalée" grep -q "contrôle de l'état stabilisé du journal absent" "$WATCH_OUT"
 run_watch 0 STUB_GUARDS='f f'
 check "watch : aucune garde avec l'API activée signalée" grep -q 'garde du journal de sécurité absente' "$WATCH_OUT"
+
+# --- watch.sh : volume du journal de sécurité (ADR-0024, section 9) -------------------------------
+NOW=$(date +%s)
+JOURNAL_STATE_FILE=$T/watch/amg/logs/.watch-journal-staging
+volume() { # $1 relevés du fichier d'état, $2 réponse de la base ; variables suivantes : double
+  JOURNAL_SAMPLES=$1
+  run_watch 0 STUB_VOLUME="$2"
+  JOURNAL_SAMPLES=''
+}
+quiet() { ! grep -qE 'événements de sécurité écrits|volume du journal|journal de sécurité de' "$WATCH_OUT"; }
+state_is() { [ "$(awk '{ print $2, $3 }' "$JOURNAL_STATE_FILE" | tr '\n' '|')" = "$1" ]; }
+volume '' '5-9 9000 1000'
+check "watch : premier relevé du journal, sans alerte" quiet
+check "watch : premier relevé du journal enregistré" state_is '5-9 9000|'
+volume "$((NOW - 7200)) 5-9 1000\n" '5-9 3000 1000'
+check "watch : 2 000 insertions en 24 h admises" quiet
+check "watch : relevé horaire ajouté" state_is '5-9 1000|5-9 3000|'
+volume "$((NOW - 7200)) 5-9 1000\n" '5-9 3001 1000'
+check "watch : plus de 2 000 insertions en 24 h signalées" grep -q '2001 événements de sécurité écrits en 24 h' "$WATCH_OUT"
+volume "$((NOW - 600)) 5-9 1000\n" '5-9 1100 1000'
+check "watch : un relevé par heure au plus" state_is '5-9 1000|'
+volume "$((NOW - 90000)) 5-9 100\n$((NOW - 87000)) 5-9 2500\n$((NOW - 40000)) 5-9 3000\n" '5-9 4400 1000'
+check "watch : insertions de plus de 24 h oubliées" quiet
+check "watch : relevés trop anciens retirés" state_is '5-9 2500|5-9 3000|5-9 4400|'
+volume "$((NOW - 7200)) 5-9 90000\n" '5-9 50 1000'
+check "watch : compteur réinitialisé, sans fausse alerte" quiet
+check "watch : compteur réinitialisé, nouvelle base" state_is '5-9 50|'
+volume "$((NOW - 7200)) 5-9 50\n" '5-9 2100 1000'
+check "watch : alerte rétablie après une réinitialisation" grep -q '2050 événements de sécurité écrits' "$WATCH_OUT"
+volume "$((NOW - 7200)) 5-9 100\n" '6-9 90000 1000'
+check "watch : base restaurée, sans fausse alerte" quiet
+check "watch : base restaurée, nouvelle base" state_is '6-9 90000|'
+volume 'illisible\n-1 x y\n' '5-9 9000 1000'
+check "watch : fichier d'état illisible, repris à neuf" state_is '5-9 9000|'
+volume '' "5-9 10 $((512 * 1024 * 1024))"
+check "watch : journal de 512 Mio admis" quiet
+volume '' "5-9 10 $((513 * 1024 * 1024))"
+check "watch : journal au-delà de 512 Mio signalé" grep -q 'journal de sécurité de 513 Mio' "$WATCH_OUT"
+volume '' 'erreur'
+check "watch : volume illisible signalé" grep -q 'volume du journal de sécurité illisible' "$WATCH_OUT"
+volume '' ''
+check "watch : base sans journal, aucun signalement" quiet
+
+# --- Empreinte du journal par mois civil (amg-common.sh, restore-test.sh) ------------------------
+fingerprint_sql() { bash -c 'source "$1"; shift; amg_journal_fingerprint_sql "$@"' bash "$BIN/amg-common.sh" "$@" 2>/dev/null; }
+check "empreinte du journal : regroupée par mois civil en UTC" \
+  grep -qF "date_trunc('month', e.occurred_at, 'UTC')" <<<"$(fingerprint_sql)"
+check "empreinte du journal : délai allongé dans la session seulement" \
+  grep -qx "SET statement_timeout = '30min';" <<<"$(fingerprint_sql)"
+check "empreinte du journal : bornée au dernier identifiant donné" \
+  grep -qF "e.id <= '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'::uuid" <<<"$(fingerprint_sql 0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b)"
+refute "empreinte du journal : identifiant mal formé refusé" fingerprint_sql "x' or true --"
+check "restore-test : empreinte par mois civil, lue sur l'entrée de psql" \
+  grep -qF 'amg_journal_fingerprint_sql | as_role "$fingerprint_role" "$NEW_DB" -q' "$BIN/restore-test.sh"
+refute "restore-test : plus d'empreinte en une seule chaîne" grep -q 'string_agg(pg_catalog.format' "$BIN/restore-test.sh"
 
 # --- restore-gate.sh : fenêtre déjà ouverte refusée avant toute écriture -------------------------
 # Une copie du script par cas, sa racine (/opt/amg) et son PATH (fixé à /usr/bin:/bin) redirigés

@@ -85,14 +85,17 @@ export class SessionRoutes {
     );
     if (publicId === session.record.publicId) clearSessionCookie(reply, session.audience);
     if (revoked) {
-      await this.journal.record({
-        type: 'SESSION_REVOKED',
-        userId: session.record.userId,
-        actorId: null,
-        ip: clientIp(request),
-        device: deviceLabel(request.headers['user-agent']),
-        details: { audience: session.audience, reason: 'self', sessionId: publicId },
-      });
+      await this.journal.record(
+        {
+          type: 'SESSION_REVOKED',
+          userId: session.record.userId,
+          actorId: null,
+          ip: clientIp(request),
+          device: deviceLabel(request.headers['user-agent']),
+          details: { audience: session.audience, reason: 'self', sessionId: publicId },
+        },
+        { path: 'authenticated', audience: session.audience, userId: session.record.userId },
+      );
     }
   }
 
@@ -108,14 +111,17 @@ export class SessionRoutes {
     await this.store.revoke(session.token, session.audience);
     clearSessionCookie(reply, session.audience);
     if (session.record.stage !== 'AUTHENTICATED') return;
-    await this.journal.record({
-      type: 'LOGOUT',
-      userId: session.record.userId,
-      actorId: null,
-      ip: clientIp(request),
-      device: deviceLabel(request.headers['user-agent']),
-      details: { audience: session.audience },
-    });
+    await this.journal.record(
+      {
+        type: 'LOGOUT',
+        userId: session.record.userId,
+        actorId: null,
+        ip: clientIp(request),
+        device: deviceLabel(request.headers['user-agent']),
+        details: { audience: session.audience },
+      },
+      { path: 'authenticated', audience: session.audience, userId: session.record.userId },
+    );
   }
 
   /** Révocations au-delà de la limite de sessions simultanées (création, lot 4). */
@@ -126,14 +132,17 @@ export class SessionRoutes {
     request: FastifyRequest,
   ): Promise<void> {
     for (const sessionId of evicted) {
-      await this.journal.record({
-        type: 'SESSION_REVOKED',
-        userId,
-        actorId: null,
-        ip: clientIp(request),
-        device: deviceLabel(request.headers['user-agent']),
-        details: { audience, reason: 'limit', sessionId },
-      });
+      await this.journal.record(
+        {
+          type: 'SESSION_REVOKED',
+          userId,
+          actorId: null,
+          ip: clientIp(request),
+          device: deviceLabel(request.headers['user-agent']),
+          details: { audience, reason: 'limit', sessionId },
+        },
+        { path: 'authenticated', audience, userId },
+      );
     }
   }
 }

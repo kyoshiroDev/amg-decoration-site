@@ -49,14 +49,23 @@ export class SessionGuard implements CanActivate {
 
     const lookup = await this.store.validate(token, audience);
     if (lookup.status === 'audience') {
-      await this.journal.recordOnce(lookup.publicId, {
-        type: 'ACCESS_DENIED',
-        userId: lookup.userId,
-        actorId: null,
-        ip: clientIp(request),
-        device: deviceLabel(request.headers['user-agent']),
-        details: { audience, reason: 'audience' },
-      });
+      await this.journal.recordOnce(
+        lookup.publicId,
+        {
+          type: 'ACCESS_DENIED',
+          userId: lookup.userId,
+          actorId: null,
+          ip: clientIp(request),
+          device: deviceLabel(request.headers['user-agent']),
+          details: { audience, reason: 'audience' },
+        },
+        {
+          // Session valide, de l'autre audience que celle de l'hôte.
+          path: 'authenticated',
+          audience: audience === 'ADMIN' ? 'CLIENT' : 'ADMIN',
+          userId: lookup.userId,
+        },
+      );
       throw new UnauthorizedException();
     }
     const stages =

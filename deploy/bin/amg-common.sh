@@ -327,6 +327,41 @@ AMG_PG_ADMIN_OPTIONS='-c search_path=pg_catalog,pg_temp'
 AMG_JOURNAL_CHECK_FUNCTION='amg_guard.security_events_settled_violation()'
 AMG_JOURNAL_CHECK_SQL="select $AMG_JOURNAL_CHECK_FUNCTION"
 
+# Empreinte du journal de sécurité (EXPLOITATION.md §11, ADR-0024 section 9) : « nombre de lignes,
+# dernier identifiant, md5 ». $1 facultatif : dernier identifiant pris en compte. À jouer sous
+# amg_journal (jamais sous amg), instruction après instruction : psql -X -q -At lit la sortie sur son
+# entrée (avec -c, un seul message, le délai allongé ne vaudrait pas pour la requête).
+#   - mémoire bornée : md5 de chaque ligne, puis un md5 par mois civil (UTC) de leurs agrégats
+#     ordonnés, puis le md5 des mois ; OFFSET 0 calcule les md5 avant le tri, qui ne porte que sur eux ;
+#   - format('%s', ligne) passe par les fonctions de sortie des types, jamais par une conversion ;
+#     fuseau et format de date fixés : le résultat ne dépend pas des réglages de la session ;
+#   - statement_timeout du rôle (5 s) allongé pour cette session seulement.
+amg_journal_fingerprint_sql() {
+  local last_id=${1:-ffffffff-ffff-ffff-ffff-ffffffffffff}
+  [[ "$last_id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || {
+    echo "identifiant d'événement mal formé" >&2
+    return 1
+  }
+  cat <<SQL
+SET statement_timeout = '30min';
+SET TimeZone = 'UTC';
+SET DateStyle = 'ISO, YMD';
+SELECT pg_catalog.concat(
+         coalesce(pg_catalog.sum(m.n), 0), ' ',
+         (SELECT e.id FROM public.security_events e WHERE e.id <= '$last_id'::uuid
+           ORDER BY e.id DESC LIMIT 1), ' ',
+         pg_catalog.md5(pg_catalog.string_agg(m.h, '' ORDER BY m.month)))
+  FROM (SELECT r.month, pg_catalog.count(*) AS n,
+               pg_catalog.md5(pg_catalog.string_agg(r.h, '' ORDER BY r.id)) AS h
+          FROM (SELECT pg_catalog.date_trunc('month', e.occurred_at, 'UTC') AS month, e.id,
+                       pg_catalog.md5(pg_catalog.format('%s', e)) AS h
+                  FROM public.security_events e
+                 WHERE e.id <= '$last_id'::uuid
+                OFFSET 0) AS r
+         GROUP BY r.month) AS m;
+SQL
+}
+
 # Hôtes autorisés par environnement (domaine public du site, ADR-0020).
 amg_allowed_hosts() {
   case "$1" in

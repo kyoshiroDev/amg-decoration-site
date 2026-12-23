@@ -4,6 +4,7 @@
 // refuse).
 import type { JournalWriter, SecurityEventInput } from '@amg/api-db';
 import type { Infrastructure } from '../../src/infrastructure/infrastructure.js';
+import { MemoryJournalBudget } from './memory-journal-budget.js';
 import { MemorySessionStore, TestClock } from './memory-session-store.js';
 import { MemoryThrottleStore } from './memory-throttle-store.js';
 
@@ -35,6 +36,7 @@ export interface MemoryInfrastructure extends Infrastructure {
   readonly store: MemorySessionStore;
   readonly throttle: MemoryThrottleStore;
   readonly journalEvents: MemoryJournal;
+  readonly journalBudget: MemoryJournalBudget;
 }
 
 export function memoryInfrastructure(clock = new TestClock()): MemoryInfrastructure {
@@ -52,6 +54,7 @@ export function memoryInfrastructure(clock = new TestClock()): MemoryInfrastruct
     deviceStore: throttle,
     now: clock.now,
     journal: journal.writer,
+    journalBudget: new MemoryJournalBudget(),
     rateLimitRedis: null,
     start: () => undefined,
     close: () => Promise.resolve(),

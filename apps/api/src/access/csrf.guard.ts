@@ -58,14 +58,18 @@ export class CsrfGuard implements CanActivate {
     if (failed.length === 0) return true;
 
     if (session !== undefined) {
-      await this.journal.recordOnce(session.record.publicId, {
-        type: 'CSRF_REJECTED',
-        userId: session.record.userId,
-        actorId: null,
-        ip: clientIp(request),
-        device: deviceLabel(request.headers['user-agent']),
-        details: { audience, failed },
-      });
+      await this.journal.recordOnce(
+        session.record.publicId,
+        {
+          type: 'CSRF_REJECTED',
+          userId: session.record.userId,
+          actorId: null,
+          ip: clientIp(request),
+          device: deviceLabel(request.headers['user-agent']),
+          details: { audience, failed },
+        },
+        { path: 'authenticated', audience, userId: session.record.userId },
+      );
     }
     throw new ForbiddenException();
   }

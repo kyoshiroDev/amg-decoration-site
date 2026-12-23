@@ -14,6 +14,14 @@ const SESSION_ID = 'AAAAAAAAAAAAAAAAAAAAAA';
 
 const base = { userId: USER, actorId: null, ip: '203.0.113.7', device: 'Firefox sur Linux' };
 
+const SYNTHESIS = {
+  limiter: 'journal-budget',
+  suppressedType: 'LOGIN_FAILED',
+  suppressed: 12,
+  adminSuppressed: 0,
+  hour: '2026-11-27T10:00:00.000Z',
+} as const;
+
 /** Double du client : retient le texte et les valeurs de chaque requête. */
 function fakeWriter(): JournalWriter & {
   readonly calls: { readonly sql: string; readonly values: readonly unknown[] }[];
@@ -29,6 +37,29 @@ function fakeWriter(): JournalWriter & {
 describe('securityEventSchema', () => {
   it.each<SecurityEventInput>([
     { type: 'LOGOUT', ...base, details: { audience: 'ADMIN' } },
+    {
+      type: 'LOGIN_FAILED',
+      ...base,
+      userId: null,
+      details: { audience: 'CLIENT', reason: 'unknown-account', knownDevice: false },
+    },
+    {
+      type: 'ACCOUNT_LOCKED',
+      ...base,
+      details: {
+        audience: 'ADMIN',
+        factor: 'password',
+        scope: 'account',
+        attempts: 5,
+        lockSeconds: 86_400,
+      },
+    },
+    {
+      type: 'RATE_LIMITED',
+      ...base,
+      details: { audience: 'CLIENT', limiter: 'login-ip' },
+    },
+    { type: 'RATE_LIMITED', ...base, details: SYNTHESIS },
     {
       type: 'SESSION_REVOKED',
       ...base,
@@ -64,6 +95,28 @@ describe('securityEventSchema', () => {
     [
       'un champ inconnu à la racine',
       { type: 'LOGOUT', ...base, token: 'x', details: { audience: 'ADMIN' } },
+    ],
+    [
+      'une synthèse sans supprimé',
+      { type: 'RATE_LIMITED', ...base, details: { ...SYNTHESIS, suppressed: 0 } },
+    ],
+    [
+      'une synthèse au type inconnu',
+      { type: 'RATE_LIMITED', ...base, details: { ...SYNTHESIS, suppressedType: 'AUTRE' } },
+    ],
+    ['un limiteur inconnu', { type: 'RATE_LIMITED', ...base, details: { limiter: 'autre' } }],
+    [
+      'une adresse dans un échec de connexion',
+      {
+        type: 'LOGIN_FAILED',
+        ...base,
+        details: {
+          audience: 'ADMIN',
+          reason: 'wrong-password',
+          knownDevice: true,
+          email: 'a@b.c',
+        },
+      },
     ],
     ['une audience inconnue', { type: 'LOGOUT', ...base, details: { audience: 'ROOT' } }],
     [
@@ -124,6 +177,9 @@ describe('securityEventSchema', () => {
 
   it('ne sait écrire que des types de l’énumération de la base', () => {
     expect(JOURNALED_EVENT_TYPES).toEqual([
+      'LOGIN_FAILED',
+      'ACCOUNT_LOCKED',
+      'RATE_LIMITED',
       'LOGOUT',
       'SESSION_REVOKED',
       'ACCESS_DENIED',

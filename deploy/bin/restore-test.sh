@@ -22,7 +22,7 @@
 #    journal vérifié, bascule par renommage.
 # 4. Vérifie : restauration sans erreur, tables présentes, dernière migration Prisma, nombre de
 #    lignes par table (sous amg_migrator), journal de sécurité conforme, droits d'amg_app et
-#    d'amg_journal (catalogues, sous amg), empreinte du journal (sous amg_app, qui garde SELECT) ;
+#    d'amg_journal (catalogues, sous amg), empreinte du journal (sous amg_journal, un md5 par mois civil) ;
 #    fichiers (si sauvegardés) restaurés dans un volume jetable avec --verify. Le superutilisateur
 #    amg ne lit aucune table : catalogues seulement.
 # 5. Nettoie tout (piège EXIT), signale à Healthchecks.io (période 31 jours : pas de test ce
@@ -309,9 +309,11 @@ if [ "$(admin_q "$NEW_DB" "select pg_catalog.to_regclass('public.security_events
   # Empreinte du journal, jamais sous amg : sous amg_journal dès que la sauvegarde a appliqué le
   # rôle du journal (il n'a que SELECT et INSERT sur le journal), sous amg_app pour une sauvegarde
   # plus ancienne. À comparer, lors d'un incident, à celle de la base d'origine (EXPLOITATION.md §11).
+  # Un md5 par mois civil : mémoire bornée même au plafond du journal (amg-common.sh).
   fingerprint_role=amg_app
   [ "$journal_role_expected" = t ] && fingerprint_role=amg_journal
-  log "empreinte du journal ($fingerprint_role) : $(as_role "$fingerprint_role" "$NEW_DB" -c "select pg_catalog.concat(pg_catalog.count(*), ' ', (pg_catalog.array_agg(e.id order by e.id desc))[1], ' ', pg_catalog.md5(pg_catalog.string_agg(pg_catalog.format('%s', e), E'\n' order by e.id))) from public.security_events e" </dev/null)"
+  fingerprint=$(amg_journal_fingerprint_sql | as_role "$fingerprint_role" "$NEW_DB" -q)
+  log "empreinte du journal ($fingerprint_role) : $fingerprint"
 fi
 
 log "bascule par renommage (comme en production)"

@@ -8,6 +8,8 @@ import type { Redis } from 'ioredis';
 import { RedisThrottleStore } from '../auth/throttle/redis-throttle-store.js';
 import type { AttemptStore, DeviceStore } from '../auth/throttle/throttle.types.js';
 import type { LoadedApiConfig } from '../config/config.module.js';
+import type { JournalBudgetStore } from '../journal/journal-budget.js';
+import { RedisJournalBudget } from '../journal/redis-journal-budget.js';
 import { createRedisClient, redisKeyPrefix } from '../redis/redis-client.js';
 import { RedisSessionStore } from '../session/redis-session-store.js';
 import type { Clock, OnceStore, SessionStore } from '../session/session.types.js';
@@ -24,6 +26,7 @@ export interface Infrastructure {
   readonly attemptStore: AttemptStore;
   readonly deviceStore: DeviceStore;
   readonly journal: JournalWriter;
+  readonly journalBudget: JournalBudgetStore;
   /** Horloge de l'API, la même que celle des magasins. */
   readonly now: Clock;
   /** Magasin de la limitation de débit ; `null` : mémoire du processus (tests seulement). */
@@ -81,6 +84,7 @@ export function createInfrastructure(config: LoadedApiConfig): Infrastructure {
     attemptStore: throttle,
     deviceStore: throttle,
     now: Date.now,
+    journalBudget: new RedisJournalBudget({ redis, keyPrefix }),
     journal,
     rateLimitRedis: redis,
     start: () => {
