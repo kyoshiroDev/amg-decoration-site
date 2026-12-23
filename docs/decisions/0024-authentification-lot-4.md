@@ -368,6 +368,48 @@ Chaque commit passe `npm run verify` ; les tests d'intégration (Postgres et Red
 18. `feat(api): commandes serveur de comptes` : `cli.ts`, `deploy/bin/account.sh`, service `cli` d'`amg_run` (avec `devops`) ; intégration (`create-admin` refusé s'il existe un admin `ACTIVE` ou `INVITED` sous une autre adresse, **réémission `INVITATION_RESEND` sur un admin `INVITED`**, **`expires_at − created_at` = 1 h pour `create-admin` et `reset-mfa`**, `reset-mfa` atomique, `ACTIVATION_LINK_REVOKED` écrit par `revoke-links`, la réémission de `create-admin` et `reset-mfa`, refus sans terminal, saisies différentes refusées, codes de sortie, `23505` d'émission concurrente → 75, événements des commandes hors budget : **après 100 régénérations de codes par des clients, la régénération de l'admin et un `reset-mfa` sont encore écrits**).
 19. `docs: exploitation, conformité et feuille de route du lot 4` : `docs/EXPLOITATION.md` (commandes et procédure de la section 8, secrets `TOTP_KEYS_FILE` et `RECOVERY_PEPPER_FILE` et leur rotation, ordre d'installation de `roles.sql`, `maxmemory` de 96 Mio, alerte mémoire de Redis et son utilisateur de surveillance, budget disque du journal et ses alertes, empreinte du journal par mois civil, **copie hors ligne des codes de secours de l'admin** : à l'enrôlement, l'exploitant recopie les 10 codes dans une enveloppe scellée datée ou une entrée dédiée de son gestionnaire de mots de passe, distincte de la copie d'Amandine, jamais en photo ni dans un message ; à chaque régénération ou `reset-mfa`, l'ancienne copie est détruite ; contrôle de l'enveloppe à chaque audit ; restitution d'un code **en personne de préférence** ; si un code est dicté au téléphone, même rappel sur le numéro connu que pour `reset-mfa`, puis régénération des codes juste après la connexion), `docs/CONFORMITE.md` (témoin d'appareil, cookie pré-session), `docs/ROADMAP.md`, `CHANGELOG.md`.
 
+### 14. Précisions apportées par le code, à confirmer par `securite`
+
+Points que la conception ne tranchait pas, ou où le code est plus strict qu'elle.
+
+**Sessions, limiteurs, journal**
+
+- Session en attente en trop alors que toutes viennent d'appareils connus : la plus ancienne est évincée.
+- Une ré-authentification réussie remet à zéro le compteur `fa` de la session.
+- L'empreinte de l'email dans les clés Redis est tronquée à 128 bits.
+- Redis injoignable : le budget du journal se replie sur 100 lignes par jour et par processus.
+- File Argon2id pleine : `Retry-After: 5`. La ré-empreinte à la connexion est reportée au lieu d'attendre une place.
+- Alerte de blocage de compte : décidée et marquée dans Redis, rien n'est envoyé avant le lot 5.
+- `targetsAdmin` d'un échec anonyme ne vaut que sur l'hôte de l'atelier.
+
+**Second facteur**
+
+- Un pas TOTP déjà consommé est refusé avant `INCR₁` ; le code de secours est comparé hors transaction, puis consommé par un `UPDATE` conditionnel sous verrou.
+- Preuve de l'ancien facteur fausse : comptée dans `fa` (5 échecs ferment la session). Code faux du nouveau secret : journalisé, non compté.
+- Ticket invalide ou expiré, code d'enrôlement ou preuve absents : 400. Facteur déjà présent à l'étape `MFA_ENROLL`, ou admin en session complète sans facteur : 409.
+- Une ligne de facteur non confirmée est supprimée avant l'enregistrement du nouveau facteur.
+- Régénération des codes : le jeton de session change avant la transaction, les autres sessions restent ouvertes.
+- Deux confirmations simultanées peuvent être déconnectées toutes les deux ; le facteur est enregistré, les codes de secours se régénèrent.
+
+**Activation et ré-authentification**
+
+- Un compte qui a encore un facteur passe par `MFA_REQUIRED` après un `PASSWORD_RESET`, admin compris.
+- Motifs de la politique et code d'enrôlement manquant sont rendus ensemble ; le code est comparé avant Argon2id et `INCR₁`.
+- Le compte est relu avant l'ouverture de la session : une désactivation simultanée n'en laisse aucune.
+- Second facteur vérifié après une activation : `LOGIN_SUCCEEDED` porte `via: 'password'`.
+- Ré-authentification : même 401 pour tout échec, compteur bloqué compris ; mot de passe faux sans événement propre.
+
+**Commandes serveur**
+
+- `create-admin` prend un verrou consultatif de transaction : deux commandes simultanées ne créent pas deux admins.
+- `reset-mfa` refuse un compte `INVITED` ou `DISABLED`. Lien et code sont affichés dès la validation en base, avant `REVOKE_ALL` ; si cette étape échoue, la commande le dit et sort en 1 (l'`INCR₁` a déjà invalidé les sessions).
+- Événement non écrit au journal : le résultat reste affiché, sortie en 1.
+- Chaque question attend 2 minutes au plus et `account.sh` attend 60 secondes le verrou des ponctuels.
+- `rotate-totp-key` n'écrit aucun événement (aucun type prévu) ; il sort en 1 tant qu'un facteur garde une autre version.
+- `revoke-links` et `revoke-sessions` acceptent un compte dans tout état.
+
+**Reste à faire** : alerte mémoire de Redis dans `watch.sh` et son utilisateur ACL (section 4, `devops`).
+
 ## Conséquences
 
 - L'ADR-0023 est précisée et corrigée sur quatre points : route d'activation sous le préfixe d'audience ; colonnes de blocage de `users` retirées (blocage dans Redis) ; `amg_app` sans aucun droit sur le journal ; codes de secours et d'enrôlement de 120 bits. Elle est aussi précisée sur deux autres : `RECOVERY_PEPPER_FILE` est la clé maîtresse de sous-clés HKDF (codes de secours, codes d'enrôlement, empreinte de l'email des limiteurs) et le témoin d'appareil ne contredit pas « appareil de confiance : non ». Elle ajoute une valeur à l'énumération du journal (`ACTIVATION_LINK_REVOKED`), contrairement au lot 3.

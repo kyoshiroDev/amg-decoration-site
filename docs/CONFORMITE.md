@@ -54,6 +54,16 @@ Constat dans le code au 18/11/2026 :
 - aucune mesure d'audience, aucun pixel, aucun fil Instagram intégré (le flux Smash Balloon de l'ancien site n'est pas repris) ;
 - les liens vers Instagram, Facebook, Pinterest, WhatsApp et Google sont de simples liens : rien n'est chargé avant le clic.
 
+**Atelier et espace client (CRM 3, lot 4)** : leurs cookies, posés par l'API sur `admin.` et `espace.` seulement, jamais sur le site public, servent uniquement à l'authentification et à sa sécurité, donc exemptés de consentement. Tous sont `HttpOnly`, `Secure`, `SameSite=Strict`, propres à leur hôte, sans contenu lisible (jeton aléatoire).
+
+| Cookie                                          | Rôle                                                                                                                                                      | Durée                                       |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `__Host-amg_admin_sid`, `__Host-amg_client_sid` | session ouverte                                                                                                                                           | fermeture du navigateur, au plus la session |
+| `__Host-amg_admin_pre`, `__Host-amg_client_pre` | jeton pré-session : protège les formulaires de connexion et d'activation (CSRF) ; effacé à l'ouverture de la session                                      | fermeture du navigateur                     |
+| `__Host-amg_admin_dev`, `__Host-amg_client_dev` | témoin d'appareil : évite que des essais frauduleux bloquent le titulaire sur un navigateur où il s'est déjà connecté ; ne dispense d'aucune vérification | 90 jours, renouvelé à chaque connexion      |
+
+À mentionner dans la politique de confidentialité à l'ouverture de l'espace client (CRM 5).
+
 Le bandeau de l'ancien site ne doit pas être reproduit. Garde-fous :
 
 - test e2e (agent `qa`) : sur chaque page publique, `context.cookies()` vide et `localStorage` vide après chargement ;
