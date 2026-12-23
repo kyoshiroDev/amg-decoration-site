@@ -8,8 +8,9 @@
 #     deploy` par l'image des migrations sous amg_migrator (secret 640 groupe 65532, racine en
 #     lecture seule, aucune capacité, 192 Mio), rejeu sans effet, journal conforme ; puis la base
 #     migrée passe le filtre de restauration ; puis l'API sous amg_app et amg_journal, sur Redis
-#     (utilisateur ACL de l'API) ; commandes de comptes (cli.js) refusées sans terminal ; le tout avec les contraintes de production : saine, /api/health en 200,
-#     404 et 401 génériques, HSTS posé (200, 404 et 401), drainage effectif.
+#     (utilisateur ACL de l'API), avec les contraintes de production : saine, /api/health en 200,
+#     404 et 401 génériques, HSTS posé (200, 404 et 401), drainage effectif ;
+#   - commandes de comptes (cli.js) : présentes dans l'image, refusées sans terminal (code 2).
 # Variables : API_IMAGE_REF, MIGRATE_IMAGE_REF (image:tag chargées localement), PG_CONTAINER (id du
 # service postgres), PG_DB (base du service), REDIS_CONTAINER (id du service redis).
 set -Eeuo pipefail
