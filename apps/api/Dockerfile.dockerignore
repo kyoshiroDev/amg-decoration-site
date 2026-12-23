@@ -8,6 +8,8 @@
 !apps/api/package.json
 !apps/api/tsconfig.build.json
 !apps/api/src/
+!apps/api/assets/common-passwords.txt
+!apps/api/assets/common-passwords.LICENSE
 !apps/api/docker/dev-optional.txt
 !apps/api/docker/check-deps.mjs
 !apps/site/package.json

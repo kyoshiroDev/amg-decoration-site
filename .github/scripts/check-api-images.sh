@@ -56,6 +56,14 @@ done
 # ioredis est imbriqué par npm sous apps/api/node_modules (pair ioredis 5 d'unstorage, site) : il
 # doit être dans l'image, à l'un ou l'autre emplacement (check-deps.mjs l'a déjà exigé au build).
 grep -qxE 'app/(apps/api/)?node_modules/ioredis/package.json' "$WORK/api.files" || fail "image de l'API : ioredis absent"
+# Argon2id : binaire N-API de la plateforme (dépendance optionnelle, donc hors de check-deps.mjs) et
+# liste des mots de passe compromis avec sa licence. L'API calcule une empreinte et vérifie la liste
+# au démarrage : son passage à l'état sain, plus bas, éprouve les deux dans l'image distroless.
+grep -qE '^app/node_modules/@node-rs/argon2-linux-(x64|arm64)-gnu/argon2\..*\.node$' "$WORK/api.files" \
+  || fail "image de l'API : binaire Argon2id absent"
+for present in app/apps/api/assets/common-passwords.txt app/apps/api/assets/common-passwords.LICENSE; do
+  grep -qx "$present" "$WORK/api.files" || fail "image de l'API : $present absent"
+done
 # Script de contrôle monté pendant la construction seulement (RUN --mount), jamais dans l'image.
 ! grep -qxE 'tmp/check-deps\.mjs/?' "$WORK/api.files" || fail "image de l'API : tmp/check-deps.mjs présent"
 [ "$(docker image inspect -f '{{.Config.User}}' "$API_IMAGE_REF")" = 65532:65532 ] || fail "image de l'API : utilisateur non 65532"
