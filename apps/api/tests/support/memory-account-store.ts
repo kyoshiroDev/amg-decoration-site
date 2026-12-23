@@ -288,6 +288,8 @@ export class MemoryAccountStore implements AccountStore {
     if (proof.method === 'totp') {
       const { factor } = account;
       if (factor === null || proof.step <= (factor.lastUsedStep ?? -1)) return null;
+      // Preuve d'un facteur remplacé entre-temps.
+      if (!Buffer.from(factor.secretCiphertext).equals(proof.secretCiphertext)) return null;
       account.factor = { ...factor, lastUsedStep: proof.step };
       return { remaining: null };
     }

@@ -33,7 +33,12 @@ export interface StoredCode {
 
 /** Preuve du facteur déjà vérifiée, à consommer dans une transaction. */
 export type FactorProof =
-  | { readonly method: 'totp'; readonly step: number }
+  | {
+      readonly method: 'totp';
+      readonly step: number;
+      /** Secret chiffré lu à la vérification : la preuve ne vaut que pour ce facteur. */
+      readonly secretCiphertext: Uint8Array<ArrayBuffer>;
+    }
   | { readonly method: 'recovery'; readonly codeId: string };
 
 export interface ConsumedProof {

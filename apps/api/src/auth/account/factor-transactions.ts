@@ -107,6 +107,10 @@ export function enrollFactor(
         throw refuse('proof-refused');
       await insertFactor(tx, enrollment, now);
     } else {
+      // Facteur déjà remplacé : conflit, avant de juger la preuve (qui ne vaut plus rien).
+      const secretCiphertext = target.previousCiphertext;
+      const unchanged = { userId, confirmedAt: { not: null }, secretCiphertext };
+      if ((await tx.totpFactor.count({ where: unchanged })) !== 1) throw refuse('conflict');
       consumed = await requireProof(tx, userId, target.proof);
       await replaceFactor(tx, enrollment, target.previousCiphertext);
     }

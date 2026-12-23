@@ -140,7 +140,8 @@ export class FactorVerifier {
       const step = matchTotp(secret, code, this.now());
       if (step === null) return 'invalid';
       const replayed = factor.lastUsedStep !== null && step <= factor.lastUsedStep;
-      return replayed ? 'replay' : { method: 'totp', step };
+      if (replayed) return 'replay';
+      return { method: 'totp', step, secretCiphertext: factor.secretCiphertext };
     };
   }
 

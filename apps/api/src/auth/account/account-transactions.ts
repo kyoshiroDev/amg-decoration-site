@@ -53,14 +53,21 @@ export async function changePassword(
   return changed ?? false;
 }
 
-/** Anti-rejeu : le pas accepté est strictement croissant. */
-async function consumeStep(tx: Transaction, userId: string, step: number): Promise<boolean> {
+/**
+ * Anti-rejeu : le pas accepté est strictement croissant, et la preuve ne vaut que pour le facteur
+ * vérifié (un code de l'ancien facteur ne vaut plus rien après son remplacement).
+ */
+async function consumeStep(
+  tx: Transaction,
+  userId: string,
+  { step, secretCiphertext }: Extract<FactorProof, { method: 'totp' }>,
+): Promise<boolean> {
   const updated = await tx.$executeRaw`
     UPDATE public.totp_factors f SET last_used_step = ${step}, updated_at = now()
       FROM public.users u
      WHERE f.user_id = CAST(${userId} AS uuid) AND u.id = f.user_id
        AND u.status = 'ACTIVE' AND u.password_hash IS NOT NULL
-       AND f.confirmed_at IS NOT NULL
+       AND f.confirmed_at IS NOT NULL AND f.secret_ciphertext = ${secretCiphertext}
        AND (f.last_used_step IS NULL OR f.last_used_step < ${step})`;
   return updated === 1;
 }
@@ -99,7 +106,7 @@ export async function consumeFactorProof(
   proof: FactorProof,
 ): Promise<ConsumedProof | null> {
   if (proof.method === 'totp') {
-    return (await consumeStep(tx, userId, proof.step)) ? { remaining: null } : null;
+    return (await consumeStep(tx, userId, proof)) ? { remaining: null } : null;
   }
   if (!(await consumeRecoveryCode(tx, userId, proof.codeId))) return null;
   return { remaining: await tx.recoveryCode.count({ where: { userId, consumedAt: null } }) };

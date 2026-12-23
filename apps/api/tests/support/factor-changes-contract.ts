@@ -82,7 +82,7 @@ export function describeFactorChangesContract(name: string, subject: () => Accou
           enrollment(id, {
             kind: 'replacement',
             previousCiphertext: factor.secretCiphertext,
-            proof: { method: 'totp', step },
+            proof: { method: 'totp', step, secretCiphertext: factor.secretCiphertext },
           }),
         );
       // Pas au-delà de celui du nouveau facteur : seul le changement de secret peut l'arrêter.
@@ -90,6 +90,28 @@ export function describeFactorChangesContract(name: string, subject: () => Accou
       expect(statuses(outcomes)).toEqual(['conflict', 'done']);
       expect((await store.confirmedFactor(id))?.lastUsedStep).toBe(2_000);
       expect(await store.unusedRecoveryCodes(id)).toHaveLength(10);
+    });
+
+    it('preuve de l’ancien facteur après son remplacement : ne vaut plus rien', async () => {
+      const { store, seed } = subject();
+      const factor = randomFactor(100);
+      const previousCiphertext = factor.secretCiphertext;
+      const { id } = await seed({ passwordHash: TEST_PHC, factor });
+      const proved = (step: number) =>
+        ({ method: 'totp', step, secretCiphertext: previousCiphertext }) as const;
+      const target = { kind: 'replacement', previousCiphertext, proof: proved(1_000) } as const;
+      expect(await store.enrollFactor(enrollment(id, target))).toMatchObject({ status: 'done' });
+      const codes = await store.unusedRecoveryCodes(id);
+
+      // Pas au-delà de celui du nouveau facteur (2 000) : seul le secret prouvé peut l'arrêter.
+      const proof = proved(3_000);
+      expect(
+        await store.regenerateRecoveryCodes({ userId: id, proof, recoveryHmacs: batch() }),
+      ).toEqual({ status: 'proof-refused' });
+      expect(await store.consumeProof(id, proof)).toBeNull();
+      expect(await store.disableFactor(id, proof)).toEqual({ status: 'proof-refused' });
+      expect(await store.unusedRecoveryCodes(id)).toEqual(codes);
+      expect((await store.confirmedFactor(id))?.lastUsedStep).toBe(2_000);
     });
 
     it('même code de secours : remplacement, régénération et connexion s’excluent', async () => {

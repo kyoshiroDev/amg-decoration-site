@@ -71,16 +71,18 @@ export function describeAccountStoreContract(name: string, subject: () => Accoun
 
     it('même pas TOTP présenté deux fois, même simultanément : une seule consommation', async () => {
       const { store, seed } = subject();
-      const { id } = await seed({ passwordHash: TEST_PHC, factor: randomFactor() });
-      const proof = { method: 'totp', step: 1_000 } as const;
+      const factor = randomFactor();
+      const { id } = await seed({ passwordHash: TEST_PHC, factor });
+      const { secretCiphertext } = factor;
+      const proof = { method: 'totp', step: 1_000, secretCiphertext } as const;
       const results = await Promise.all([
         store.consumeProof(id, proof),
         store.consumeProof(id, proof),
       ]);
       expect(results.filter((result) => result !== null)).toEqual([{ remaining: null }]);
-      expect(await store.consumeProof(id, { method: 'totp', step: 999 })).toBeNull();
+      expect(await store.consumeProof(id, { ...proof, step: 999 })).toBeNull();
       expect((await store.confirmedFactor(id))?.lastUsedStep).toBe(1_000);
-      expect(await store.consumeProof(id, { method: 'totp', step: 1_001 })).not.toBeNull();
+      expect(await store.consumeProof(id, { ...proof, step: 1_001 })).not.toBeNull();
     });
 
     it('code de secours consommé une seule fois, même simultanément', async () => {
@@ -101,9 +103,10 @@ export function describeAccountStoreContract(name: string, subject: () => Accoun
 
     it('refuse une preuve d’un autre compte, ou d’un compte désactivé entre-temps', async () => {
       const { store, seed, setStatus } = subject();
+      const factor = randomFactor();
       const owner = await seed({
         passwordHash: TEST_PHC,
-        factor: randomFactor(),
+        factor,
         recoveryHmacs: [hmac()],
       });
       const other = await seed({ passwordHash: TEST_PHC });
@@ -112,7 +115,9 @@ export function describeAccountStoreContract(name: string, subject: () => Accoun
       expect(await store.consumeProof(other.id, recovery)).toBeNull();
       await setStatus(owner.id, 'DISABLED');
       expect(await store.consumeProof(owner.id, recovery)).toBeNull();
-      expect(await store.consumeProof(owner.id, { method: 'totp', step: 5 })).toBeNull();
+      const { secretCiphertext } = factor;
+      const totp = { method: 'totp', step: 5, secretCiphertext } as const;
+      expect(await store.consumeProof(owner.id, totp)).toBeNull();
       expect(await store.unusedRecoveryCodes(owner.id)).toHaveLength(1);
       expect((await store.confirmedFactor(owner.id))?.lastUsedStep).toBeNull();
     });
