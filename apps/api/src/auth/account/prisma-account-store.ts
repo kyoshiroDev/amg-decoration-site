@@ -1,5 +1,6 @@
 // Comptes dans PostgreSQL, sous `amg_app` (ADR-0024). Transactions : account-transactions.ts.
 import type { PrismaClient } from '@amg/api-db';
+import type { SessionAudience } from '../../session/session.types.js';
 import type {
   Account,
   AccountStore,
@@ -9,6 +10,12 @@ import type {
   StoredFactor,
 } from './account-store.js';
 import { consumeFactorProof, withLockedAccount } from './account-transactions.js';
+import {
+  activateAccount,
+  findActivationLink,
+  revokeActivationLink,
+} from './activation-transactions.js';
+import type { ActivationLink, ActivationOutcome, ActivationRequest } from './activation.js';
 import { enrollFactor, regenerateRecoveryCodes } from './factor-transactions.js';
 import type { CodesRegeneration, FactorEnrollment, SecretChangeOutcome } from './secret-change.js';
 
@@ -97,5 +104,20 @@ export class PrismaAccountStore implements AccountStore {
 
   regenerateRecoveryCodes(regeneration: CodesRegeneration): Promise<SecretChangeOutcome> {
     return regenerateRecoveryCodes(this.#prisma, regeneration);
+  }
+
+  findActivationLink(
+    tokenHash: Buffer<ArrayBuffer>,
+    audience: SessionAudience,
+  ): Promise<ActivationLink | null> {
+    return findActivationLink(this.#prisma, tokenHash, audience);
+  }
+
+  revokeActivationLink(linkId: string): Promise<boolean> {
+    return revokeActivationLink(this.#prisma, linkId);
+  }
+
+  activate(request: ActivationRequest): Promise<ActivationOutcome> {
+    return activateAccount(this.#prisma, request);
   }
 }

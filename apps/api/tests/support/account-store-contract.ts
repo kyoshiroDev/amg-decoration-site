@@ -3,6 +3,7 @@
 // concurrence, refus sur un compte devenu inactif.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import type { ActivationLink } from '../../src/auth/account/activation.js';
 import type { Account, AccountStore, StoredFactor } from '../../src/auth/account/account-store.js';
 
 export const TEST_PHC = `$argon2id$v=19$m=19456,t=2,p=1$${'A'.repeat(22)}$${'A'.repeat(43)}`;
@@ -17,6 +18,11 @@ export interface AccountSeed {
   readonly recoveryHmacs?: readonly Buffer<ArrayBuffer>[];
   /** Empreinte d'un code d'enrôlement vivant (30 minutes). */
   readonly enrollmentHmac?: Buffer<ArrayBuffer>;
+  /** Lien d'activation vivant (1 heure). */
+  readonly link?: {
+    readonly tokenHash: Buffer<ArrayBuffer>;
+    readonly purpose: ActivationLink['purpose'];
+  };
 }
 
 export interface AccountSubject {

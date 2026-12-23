@@ -2,6 +2,9 @@
 import { Module } from '@nestjs/common';
 import { SessionModule } from '../session/session.module.js';
 import { AccountModule } from './account/account.module.js';
+import { ActivationCodes } from './activation-code.service.js';
+import { AdminActivationController, ClientActivationController } from './activation.controllers.js';
+import { ActivationService } from './activation.service.js';
 import { AuthJournal } from './auth-journal.service.js';
 import { AuthLimits } from './auth-limits.service.js';
 import { AuthSessions } from './auth-sessions.service.js';
@@ -30,8 +33,12 @@ import { SecretChanges } from './secret-changes.service.js';
     ClientLoginController,
     AdminFactorController,
     ClientFactorController,
+    AdminActivationController,
+    ClientActivationController,
   ],
   providers: [
+    ActivationCodes,
+    ActivationService,
     AuthJournal,
     AuthLimits,
     AuthSessions,

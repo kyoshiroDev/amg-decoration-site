@@ -8,6 +8,7 @@ import {
   describeAccountStoreContract,
   type AccountSubject,
 } from '../support/account-store-contract.js';
+import { describeActivationContract } from '../support/activation-contract.js';
 import { describeFactorChangesContract } from '../support/factor-changes-contract.js';
 import { DatabaseAccounts } from '../support/database-accounts.js';
 import { integrationConfig } from '../support/integration-env.js';
@@ -32,3 +33,4 @@ const subject = (): AccountSubject => ({
 });
 describeAccountStoreContract('PostgreSQL', subject);
 describeFactorChangesContract('PostgreSQL', subject);
+describeActivationContract('PostgreSQL', subject);

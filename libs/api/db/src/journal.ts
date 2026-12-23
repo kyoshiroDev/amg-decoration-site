@@ -184,6 +184,14 @@ export const securityEventSchema = z.discriminatedUnion('type', [
     }),
   }),
   z.strictObject({
+    type: z.literal('PASSWORD_CHANGED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      via: z.enum(['settings', 'activation']),
+    }),
+  }),
+  z.strictObject({
     type: z.literal('SESSIONS_REVOKED_ALL'),
     ...common,
     details: z.strictObject({
@@ -200,8 +208,11 @@ export const securityEventSchema = z.discriminatedUnion('type', [
     details: z.strictObject({
       /** Audience de l'hôte servi. */
       audience: journalAudienceSchema,
-      /** `audience` : session d'une autre audience présentée à cet hôte. */
-      reason: z.enum(['audience']),
+      /**
+       * `audience` : session d'une autre audience présentée à cet hôte ; `activation-token` : lien
+       * d'activation inconnu, expiré, révoqué ou déjà consommé.
+       */
+      reason: z.enum(['audience', 'activation-token']),
     }),
   }),
   z.strictObject({
@@ -210,6 +221,16 @@ export const securityEventSchema = z.discriminatedUnion('type', [
     details: z.strictObject({
       audience: journalAudienceSchema,
       failed: z.array(z.enum(CSRF_CHECKS)).min(1).max(CSRF_CHECKS.length),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal('ACTIVATION_LINK_CONSUMED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      purpose: journalActivationPurposeSchema,
+      /** Code d'enrôlement exigé, et consommé avec le lien. */
+      enrollmentCode: z.boolean(),
     }),
   }),
   z.strictObject({

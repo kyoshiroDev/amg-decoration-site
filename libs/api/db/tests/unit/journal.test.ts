@@ -117,6 +117,13 @@ describe('securityEventSchema', () => {
       ...base,
       details: { audience: 'CLIENT', failed: ['token', 'origin'] },
     },
+    { type: 'PASSWORD_CHANGED', ...base, details: { audience: 'CLIENT', via: 'activation' } },
+    {
+      type: 'ACTIVATION_LINK_CONSUMED',
+      ...base,
+      details: { audience: 'ADMIN', purpose: 'INVITATION', enrollmentCode: true },
+    },
+    { type: 'ACCESS_DENIED', ...base, details: { audience: 'CLIENT', reason: 'activation-token' } },
     {
       type: 'ACTIVATION_LINK_REVOKED',
       ...base,
@@ -234,9 +241,11 @@ describe('securityEventSchema', () => {
       'RATE_LIMITED',
       'LOGOUT',
       'SESSION_REVOKED',
+      'PASSWORD_CHANGED',
       'SESSIONS_REVOKED_ALL',
       'ACCESS_DENIED',
       'CSRF_REJECTED',
+      'ACTIVATION_LINK_CONSUMED',
       'ACTIVATION_LINK_REVOKED',
     ]);
   });

@@ -45,6 +45,13 @@ export class DatabaseAccounts {
                 },
               },
             }),
+        ...(values.link === undefined
+          ? {}
+          : {
+              activationTokens: {
+                create: { ...values.link, expiresAt: new Date(Date.now() + 3_600_000) },
+              },
+            }),
       },
       select: { id: true },
     });

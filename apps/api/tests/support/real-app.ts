@@ -1,9 +1,10 @@
 // Application des tests d'intégration : PostgreSQL, Redis et journal réels (CI), comptes semés dans la
 // base, adresses IP toutes différentes (les limiteurs vivent dans le Redis partagé de la CI).
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import type { PrismaClient, SecurityEvent } from '@amg/api-db';
+import type { ActivationPurpose, PrismaClient, SecurityEvent } from '@amg/api-db';
 import type { SessionAudience } from '@amg/shared-schemas';
 import type { LoadedApiConfig } from '../../src/config/config.module.js';
+import { activationTokenHash, generateActivationToken } from '../../src/auth/activation-tokens.js';
 import {
   codeHmac,
   formatCrockfordCode,
@@ -87,6 +88,20 @@ export class RealApp {
       },
     });
     return formatCrockfordCode(code);
+  }
+
+  /** Lien d'activation vivant (1 heure) : son jeton. */
+  async issueLink(userId: string, purpose: ActivationPurpose): Promise<string> {
+    const token = generateActivationToken();
+    await this.accounts.prisma.activationToken.create({
+      data: {
+        userId,
+        purpose,
+        tokenHash: activationTokenHash(token),
+        expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+    return token;
   }
 
   /** Événements d'un compte, du plus ancien au plus récent. */

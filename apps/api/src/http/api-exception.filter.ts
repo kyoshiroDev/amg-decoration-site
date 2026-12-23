@@ -8,13 +8,18 @@ import {
   type ArgumentsHost,
   type ExceptionFilter,
 } from '@nestjs/common';
-import type { ErrorResponse, ReauthRequiredResponse } from '@amg/shared-schemas';
+import type {
+  ErrorResponse,
+  PasswordRejectedResponse,
+  ReauthRequiredResponse,
+} from '@amg/shared-schemas';
 import type { FastifyReply } from 'fastify';
 import { ReauthRequiredError } from '../access/recent-auth.guard.js';
 import { Argon2QueueFullError } from '../auth/password/argon2-queue.js';
 import { SessionStoreUnavailableError } from '../session/session.types.js';
 import { ApiError } from './api-error.js';
 import { REAUTH_REQUIRED_BODY, errorBody } from './error-bodies.js';
+import { PasswordRejectedError } from './password-rejected.js';
 
 const logger = new Logger('Http');
 
@@ -23,6 +28,7 @@ export function statusOf(exception: unknown): number {
   if (exception instanceof HttpException) return exception.getStatus();
   if (exception instanceof ApiError) return exception.status;
   if (exception instanceof ReauthRequiredError) return 403;
+  if (exception instanceof PasswordRejectedError) return 422;
   if (exception instanceof SessionStoreUnavailableError) return 503;
   if (exception instanceof Argon2QueueFullError) return 503;
   return 500;
@@ -55,8 +61,12 @@ export class ApiExceptionFilter implements ExceptionFilter {
   }
 }
 
-function bodyOf(exception: unknown, status: number): ErrorResponse | ReauthRequiredResponse {
+function bodyOf(
+  exception: unknown,
+  status: number,
+): ErrorResponse | ReauthRequiredResponse | PasswordRejectedResponse {
   if (exception instanceof ReauthRequiredError) return REAUTH_REQUIRED_BODY;
+  if (exception instanceof PasswordRejectedError) return exception.body;
   const body = errorBody(status);
   if (!(exception instanceof ApiError) || exception.publicMessage === null) return body;
   return { ...body, message: exception.publicMessage };

@@ -3,6 +3,7 @@
 // mémoire tenu au même contrat (tests/support/account-store-contract.ts).
 import type { SessionAudience } from '../../session/session.types.js';
 import type { EncryptedTotpSecret } from '../totp-cipher.js';
+import type { ActivationLink, ActivationOutcome, ActivationRequest } from './activation.js';
 import type { CodesRegeneration, FactorEnrollment, SecretChangeOutcome } from './secret-change.js';
 
 export const ACCOUNT_STORE = Symbol('ACCOUNT_STORE');
@@ -61,4 +62,12 @@ export interface AccountStore {
   /** Premier facteur ou remplacement, avec un lot neuf de codes de secours. */
   enrollFactor(enrollment: FactorEnrollment): Promise<SecretChangeOutcome>;
   regenerateRecoveryCodes(regeneration: CodesRegeneration): Promise<SecretChangeOutcome>;
+  /** Lien vivant d'un compte de cette audience, non désactivé. */
+  findActivationLink(
+    tokenHash: Buffer<ArrayBuffer>,
+    audience: SessionAudience,
+  ): Promise<ActivationLink | null>;
+  /** Révoque ce lien ; `false` : il n'était plus vivant. */
+  revokeActivationLink(linkId: string): Promise<boolean>;
+  activate(request: ActivationRequest): Promise<ActivationOutcome>;
 }

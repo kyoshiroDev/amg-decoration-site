@@ -11,6 +11,11 @@ import type {
   StoredFactor,
 } from '../../src/auth/account/account-store.js';
 import type {
+  ActivationLink,
+  ActivationOutcome,
+  ActivationRequest,
+} from '../../src/auth/account/activation.js';
+import type {
   CodesRegeneration,
   FactorEnrollment,
   SecretChangeOutcome,
@@ -24,6 +29,15 @@ export interface MemoryAccount extends Mutable<Account> {
   recoveryCodes: { readonly id: string; readonly hmac: Uint8Array; consumed: boolean }[];
   lastLoginAt: number | null;
   enrollmentCode: MemoryEnrollmentCode | null;
+  link: MemoryLink | null;
+}
+
+export interface MemoryLink {
+  readonly id: string;
+  readonly tokenHash: Uint8Array;
+  readonly purpose: ActivationLink['purpose'];
+  readonly expiresAt: number;
+  state: 'live' | 'consumed' | 'revoked';
 }
 
 /** Code d'enrôlement vivant tant qu'il n'est ni consommé, ni révoqué, ni expiré. */
@@ -37,6 +51,15 @@ export interface MemoryEnrollmentCode {
 /** Code d'enrôlement émis à l'instant, pour 30 minutes. */
 export function liveMemoryCode(hmac: Uint8Array, nowMs: number): MemoryEnrollmentCode {
   return { id: randomUUID(), hmac, expiresAt: nowMs + 30 * 60_000, state: 'live' };
+}
+
+/** Lien d'activation émis à l'instant, pour une heure. */
+export function liveMemoryLink(
+  tokenHash: Uint8Array,
+  purpose: MemoryLink['purpose'],
+  nowMs: number,
+): MemoryLink {
+  return { id: randomUUID(), tokenHash, purpose, expiresAt: nowMs + 3_600_000, state: 'live' };
 }
 
 /** Même code deux fois : violation d'unicité dans la vraie base. */
@@ -66,6 +89,7 @@ export class MemoryAccountStore implements AccountStore {
       recoveryCodes: [],
       lastLoginAt: null,
       enrollmentCode: null,
+      link: null,
       ...values,
     };
     this.accounts.set(id, account);
@@ -137,6 +161,70 @@ export class MemoryAccountStore implements AccountStore {
     if (consumed === null) return Promise.resolve({ status: 'proof-refused' });
     this.#replaceCodes(account, regeneration.recoveryHmacs);
     return Promise.resolve({ status: 'done', consumed });
+  }
+
+  findActivationLink(
+    tokenHash: Buffer<ArrayBuffer>,
+    audience: Account['role'],
+  ): Promise<ActivationLink | null> {
+    for (const { link, ...account } of this.accounts.values()) {
+      if (link === null || !this.#usable(link, tokenHash)) continue;
+      const { id, role, status, email, displayName } = account;
+      if (role !== audience || status === 'DISABLED') continue;
+      const remainingMs = link.expiresAt - this.#clock.now();
+      const found = { id, role, status, email, displayName };
+      return Promise.resolve({ id: link.id, purpose: link.purpose, remainingMs, account: found });
+    }
+    return Promise.resolve(null);
+  }
+
+  revokeActivationLink(linkId: string): Promise<boolean> {
+    for (const { link } of this.accounts.values()) {
+      if (link?.id !== linkId || link.state !== 'live') continue;
+      link.state = 'revoked';
+      return Promise.resolve(true);
+    }
+    return Promise.resolve(false);
+  }
+
+  activate(request: ActivationRequest): Promise<ActivationOutcome> {
+    return Promise.resolve(this.#activate(request));
+  }
+
+  #activate({
+    userId,
+    audience,
+    tokenHash,
+    enrollmentCodeId,
+    passwordHash,
+  }: ActivationRequest): ActivationOutcome {
+    const account = this.accounts.get(userId);
+    const link = account?.link ?? null;
+    const usable = account?.role === audience && account.status !== 'DISABLED';
+    if (!usable || link === null || !this.#usable(link, tokenHash)) {
+      return { status: 'link-refused' };
+    }
+    const live = this.#liveCode(account);
+    if (enrollmentCodeId !== null && live?.id !== enrollmentCodeId) {
+      return { status: 'enrollment-refused' };
+    }
+    link.state = 'consumed';
+    if (live !== null) live.state = enrollmentCodeId === null ? 'revoked' : 'consumed';
+    if (link.purpose === 'MFA_RESET') {
+      account.factor = null;
+      account.recoveryCodes = [];
+    }
+    account.passwordHash = passwordHash;
+    account.status = 'ACTIVE';
+    return { status: 'done' };
+  }
+
+  #usable(link: MemoryLink, tokenHash: Buffer): boolean {
+    return (
+      link.state === 'live' &&
+      tokenHash.equals(link.tokenHash) &&
+      link.expiresAt > this.#clock.now()
+    );
   }
 
   #enroll({ userId, secret, step, recoveryHmacs, target }: FactorEnrollment): SecretChangeOutcome {

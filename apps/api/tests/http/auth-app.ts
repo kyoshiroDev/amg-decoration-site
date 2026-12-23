@@ -3,6 +3,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { SessionAudience } from '@amg/shared-schemas';
 import { randomUUID } from 'node:crypto';
 import type { SecurityEventInput } from '@amg/api-db';
+import { activationTokenHash, generateActivationToken } from '../../src/auth/activation-tokens.js';
 import {
   codeHmac,
   formatCrockfordCode,
@@ -16,7 +17,12 @@ import {
   totpCode,
   type TestCredentials,
 } from '../support/credentials.js';
-import { liveMemoryCode, type MemoryAccount } from '../support/memory-account-store.js';
+import {
+  liveMemoryCode,
+  liveMemoryLink,
+  type MemoryAccount,
+  type MemoryLink,
+} from '../support/memory-account-store.js';
 import {
   memoryInfrastructure,
   type MemoryInfrastructure,
@@ -58,9 +64,13 @@ export class AuthTestApp {
     overrides: Partial<MemoryAccount> = {},
   ): Promise<SeededAccount> {
     const created = await credentials(role, options);
-    const { recoveryHmacs = [], ...values } = created.seed;
+    const { role: seededRole, id, passwordHash = null, factor = null } = created.seed;
+    const { recoveryHmacs = [] } = created.seed;
     const account = this.infra.accounts.seed({
-      ...values,
+      id,
+      role: seededRole ?? role,
+      passwordHash,
+      factor,
       recoveryCodes: recoveryHmacs.map((hmac) => ({ id: randomUUID(), hmac, consumed: false })),
       ...overrides,
     });
@@ -73,6 +83,13 @@ export class AuthTestApp {
     const hmac = codeHmac(testKeys, 'enrollment', account.id, code);
     account.enrollmentCode = liveMemoryCode(hmac, this.infra.clock.now());
     return formatCrockfordCode(code);
+  }
+
+  /** Lien d'activation vivant du compte : son jeton. */
+  issueLink({ account }: SeededAccount, purpose: MemoryLink['purpose']): string {
+    const token = generateActivationToken();
+    account.link = liveMemoryLink(activationTokenHash(token), purpose, this.infra.clock.now());
+    return token;
   }
 
   code(seeded: SeededAccount, offset = 0): string {

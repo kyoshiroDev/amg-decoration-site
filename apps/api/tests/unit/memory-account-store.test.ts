@@ -5,8 +5,13 @@ import {
   describeAccountStoreContract,
   type AccountSubject,
 } from '../support/account-store-contract.js';
+import { describeActivationContract } from '../support/activation-contract.js';
 import { describeFactorChangesContract } from '../support/factor-changes-contract.js';
-import { MemoryAccountStore, liveMemoryCode } from '../support/memory-account-store.js';
+import {
+  MemoryAccountStore,
+  liveMemoryCode,
+  liveMemoryLink,
+} from '../support/memory-account-store.js';
 import { TestClock } from '../support/memory-session-store.js';
 
 function subject(): AccountSubject {
@@ -14,13 +19,15 @@ function subject(): AccountSubject {
   const store = new MemoryAccountStore(clock);
   return {
     store,
-    seed: ({ recoveryHmacs = [], enrollmentHmac, ...values } = {}) =>
+    seed: ({ recoveryHmacs = [], enrollmentHmac, link, ...values } = {}) =>
       Promise.resolve(
         store.seed({
           ...values,
           recoveryCodes: recoveryHmacs.map((hmac) => ({ id: randomUUID(), hmac, consumed: false })),
           enrollmentCode:
             enrollmentHmac === undefined ? null : liveMemoryCode(enrollmentHmac, clock.now()),
+          link:
+            link === undefined ? null : liveMemoryLink(link.tokenHash, link.purpose, clock.now()),
         }),
       ),
     setStatus: (userId, status) => {
@@ -33,3 +40,4 @@ function subject(): AccountSubject {
 
 describeAccountStoreContract('mémoire (tests HTTP)', subject);
 describeFactorChangesContract('mémoire (tests HTTP)', subject);
+describeActivationContract('mémoire (tests HTTP)', subject);
