@@ -55,7 +55,13 @@ export {
   type RevokeOthersResponse,
   type RotatedSessionResponse,
 } from './auth.js';
-export { EMAIL_MAX_LENGTH, emailSchema, uuidSchema } from './common.js';
+export {
+  DISPLAY_NAME_MAX_LENGTH,
+  EMAIL_MAX_LENGTH,
+  displayNameSchema,
+  emailSchema,
+  uuidSchema,
+} from './common.js';
 export { healthResponseSchema, type HealthResponse } from './health.js';
 export {
   PASSWORD_CONTEXT_WORDS,

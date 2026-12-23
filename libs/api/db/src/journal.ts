@@ -241,6 +241,25 @@ export const securityEventSchema = z.discriminatedUnion('type', [
     }),
   }),
   z.strictObject({
+    type: z.literal('ENROLLMENT_CODE_ISSUED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      by: z.enum(['create-admin', 'reset-mfa', 'issue-enrollment-code']),
+      expiresInMinutes: z.number().int().min(1).max(30),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal('ACTIVATION_LINK_ISSUED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      purpose: journalActivationPurposeSchema,
+      by: z.enum(['create-admin', 'reset-mfa', 'admin']),
+      expiresInHours: z.number().int().min(1).max(168),
+    }),
+  }),
+  z.strictObject({
     type: z.literal('ACTIVATION_LINK_CONSUMED'),
     ...common,
     details: z.strictObject({

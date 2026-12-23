@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { EMAIL_MAX_LENGTH, emailSchema, uuidSchema } from '../src/index.js';
+import {
+  DISPLAY_NAME_MAX_LENGTH,
+  EMAIL_MAX_LENGTH,
+  displayNameSchema,
+  emailSchema,
+  uuidSchema,
+} from '../src/index.js';
 
 describe('emailSchema', () => {
   it('normalise la casse et les espaces avant de valider', () => {
@@ -29,6 +35,22 @@ describe('emailSchema', () => {
   it('refuse ce qui n’est pas une chaîne', () => {
     expect(emailSchema.safeParse(42).success).toBe(false);
     expect(emailSchema.safeParse(null).success).toBe(false);
+  });
+});
+
+describe('displayNameSchema', () => {
+  it('retire les espaces autour, garde accents et apostrophes', () => {
+    expect(displayNameSchema.parse("  Zoé d'Arc ")).toBe("Zoé d'Arc");
+  });
+
+  it.each([
+    ['vide', '   '],
+    ['trop long', 'a'.repeat(DISPLAY_NAME_MAX_LENGTH + 1)],
+    ['saut de ligne', 'a\nb'],
+    ['séquence de terminal', 'a\u001b[2Jb'],
+    ['sens d’écriture inversé', 'a\u202eb'],
+  ])('refuse : %s', (_name, value) => {
+    expect(displayNameSchema.safeParse(value).success).toBe(false);
   });
 });
 

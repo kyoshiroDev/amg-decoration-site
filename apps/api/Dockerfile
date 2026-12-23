@@ -40,6 +40,7 @@ RUN npm run generate -w @amg/api-db \
  && npm run build -w @amg/api-db \
  && npm run build -w @amg/api \
  && test -f apps/api/dist/main.js && test -f apps/api/dist/healthcheck.js \
+ && test -f apps/api/dist/cli.js \
  && test -f libs/api/db/dist/generated/prisma/client.js
 
 # Étape 3 : dépendances de production de l'API, sans scripts d'installation. Le CLI `prisma` est un

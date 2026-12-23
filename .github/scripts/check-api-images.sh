@@ -48,7 +48,7 @@ if grep -E '(^|/)node_modules/(prisma|effect|@prisma/(config|dev|engines|studio-
   head -n 5 "$WORK/forbidden" >&2
   fail "image de l'API : CLI Prisma, effect ou .bin présents"
 fi
-for present in app/apps/api/dist/main.js app/apps/api/dist/healthcheck.js \
+for present in app/apps/api/dist/main.js app/apps/api/dist/healthcheck.js app/apps/api/dist/cli.js \
   app/libs/api/db/dist/generated/prisma/client.js app/node_modules/@prisma/client/package.json \
   app/node_modules/@prisma/adapter-pg/package.json; do
   grep -qx "$present" "$WORK/api.files" || fail "image de l'API : $present absent"

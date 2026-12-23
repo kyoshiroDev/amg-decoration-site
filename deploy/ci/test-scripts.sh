@@ -4,7 +4,7 @@
 # appels et rejouent des réponses choisies par chaque cas. Lancé par ci.yml (job « Budget mémoire
 # AMG ») et deploy.yml (job `build`), et à la main depuis la racine du dépôt :
 #   deploy/ci/test-scripts.sh
-# Couvre : liste blanche de amg_run (règles du rôle migrate, mode et groupe du secret), règles de
+# Couvre : liste blanche de amg_run (règles des rôles migrate et cli, mode et groupe des secrets), account.sh, règles de
 # routeur Traefik admises par watch.sh, filtre de la liste de restauration, alertes de watch.sh sur
 # un LOGIN d'amg_migrator hors fenêtre et sur un TRUSTED_PROXY qui n'est pas le sous-réseau d'entrée,
 # le refus (code 7) de restore-gate.sh avant toute écriture quand la fenêtre est déjà ouverte,
@@ -47,7 +47,8 @@ mkdir -p "$STUB/bin"
 cat >"$STUB/bin/stat" <<'EOF'
 #!/usr/bin/env bash
 case "${*: -1}" in
-  *pg_migrator_password) echo "${STUB_STAT:-640 65532}" ;;
+  *pg_migrator_password | */secrets/pg_app_password | */secrets/pg_journal_password | */secrets/redis_api_password \
+    | */secrets/totp_keys | */secrets/recovery_pepper) echo "${STUB_STAT:-640 65532}" ;;
   *) exec /usr/bin/stat "$@" ;;
 esac
 EOF
@@ -85,12 +86,87 @@ export PATH="$STUB/bin:$PATH"
   for bad in '644 65532' '600 65532' '660 65532' '640 0' '640 1000'; do
     refute "secret « $bad » refusé" env STUB_STAT="$bad" bash -c "source '$BIN/amg-common.sh'; AMG_ROOT='$AMG_ROOT' AMG_RUN_ROLE=migrate AMG_RUN_ENV=staging amg_run_value_ok -v '$mount_ok'"
   done
+
+  # Rôle cli (account.sh) : ses cinq secrets, le réseau de données, le journal none ; rien d'autre.
+  for name in pg_app_password pg_journal_password redis_api_password totp_keys recovery_pepper; do
+    file=$AMG_ROOT/staging/secrets/$name
+    printf 'x' >"$file"
+    check "secret $name admis pour cli" as cli staging -v "$file:/run/secrets/$name:ro"
+    refute "secret $name refusé en écriture" as cli staging -v "$file:/run/secrets/$name"
+    refute "secret $name refusé pour migrate" as migrate staging -v "$file:/run/secrets/$name:ro"
+    refute "secret $name refusé pour backup" as backup staging -v "$file:/run/secrets/$name:ro"
+    refute "secret $name d'un autre environnement refusé" as cli prod -v "$file:/run/secrets/$name:ro"
+  done
+  refute "secret monté sous un autre nom refusé" as cli staging \
+    -v "$AMG_ROOT/staging/secrets/totp_keys:/run/secrets/recovery_pepper:ro"
+  refute "secret des migrations refusé pour cli" as cli staging -v "$mount_ok"
+  printf 'x' >"$AMG_ROOT/staging/secrets/pg_password"
+  refute "mot de passe du superutilisateur refusé pour cli" as cli staging \
+    -v "$AMG_ROOT/staging/secrets/pg_password:/run/secrets/pg_password:ro"
+  check "réseau de données admis pour cli" as cli staging --network amg-staging_data
+  refute "réseau de données d'un autre environnement refusé pour cli" as cli staging --network amg-prod_data
+  check "journal none admis pour cli" as cli staging --log-driver none
+  refute "autre pilote de journal refusé" as cli staging --log-driver json-file
+  refute "journal none refusé hors cli" as backup staging --log-driver none
+  digest=exemple/image@sha256:$(printf '0%.0s' {1..64})
+  refute "-t refusé hors cli" amg_run staging backup 64m -t -- "$digest" 2>/dev/null
+  refute "rôle cli sans journal none refusé" amg_run staging cli 64m -i -t -- "$digest" 2>/dev/null
+
   mv "$secret" "$secret.real"
   ln -s "$secret.real" "$secret"
   refute "secret par lien symbolique refusé" as migrate staging -v "$mount_ok"
   refute "dossier secrets toujours refusé en montage ordinaire" as backup prod \
     -v "$AMG_ROOT/prod/secrets:/s:ro"
   check "dossier des sauvegardes admis" as backup prod -v "$AMG_ROOT/backups/prod:/backup/db:ro"
+  echo "$passed" >>"$T/passed"
+  exit "$failures"
+) || failures=$((failures + $?))
+
+# --- account.sh : arguments, terminal, options du conteneur --------------------------------------
+(
+  A=$T/account
+  mkdir -p "$A/bin" "$A/root/staging/secrets"
+  cp "$BIN/account.sh" "$A/bin/"
+  # Double d'amg-common.sh : retient les arguments de amg_run, un par ligne.
+  cat >"$A/bin/amg-common.sh" <<'EOF'
+amg_run() { printf '%s\n' "wait=$AMG_ONEOFF_WAIT" "$@" >"$AMG_ROOT/args"; }
+EOF
+  cat >"$A/root/staging/amg.env" <<'EOF'
+AMG_ENV=staging
+API_IMAGE=ghcr.io/exemple/amg-api
+API_DIGEST=sha256:abc
+ADMIN_ORIGIN=https://admin.exemple.test
+CLIENT_ORIGIN=https://espace.exemple.test
+TRUSTED_PROXY=198.51.100.0/24
+EOF
+  run() { AMG_ROOT=$A/root bash "$A/bin/account.sh" "$@" >/dev/null 2>&1; }
+  # Pseudo-terminal (util-linux) : `script` transmet le code de sortie avec -e.
+  run_tty() { AMG_ROOT=$A/root script -qec "$(printf '%q ' bash "$A/bin/account.sh" "$@")" /dev/null >/dev/null 2>&1 </dev/null; }
+  code() { local want=$1; shift; "$@"; [ "$?" = "$want" ]; }
+  check "sans argument : usage" code 2 run_tty
+  check "environnement inconnu refusé" code 2 run_tty autre create-admin
+  check "commande inconnue refusée" code 2 run_tty staging deploy
+  check "adresse en argument refusée" code 2 run_tty staging create-admin titulaire@exemple.test
+  check "reset-mfa sans vérification refusé" code 2 run_tty staging reset-mfa
+  check "vérification inconnue refusée" code 2 run_tty staging reset-mfa --verified email
+  check "sans terminal : refus" code 2 run staging create-admin
+  check "environnement absent : refus" code 1 run_tty prod create-admin
+  refute "aucun conteneur après un refus" test -e "$A/root/args"
+  check "commande admise dans un terminal" run_tty staging reset-mfa --verified callback
+  args=$(cat "$A/root/args" 2>/dev/null)
+  check "commande transmise à l'image en service" test "$(tail -n 6 <<<"$args" | tr '\n' ' ')" \
+    = "-- ghcr.io/exemple/amg-api@sha256:abc apps/api/dist/cli.js reset-mfa --verified callback "
+  check "attente courte du verrou, rôle cli" test "$(head -n 4 <<<"$args" | tr '\n' ' ')" = "wait=60 staging cli 192m "
+  for option in '-i' '-t' '--log-driver none' '--read-only' '--cap-drop ALL' '--user 65532:65532' \
+    '--network amg-staging_data' '--security-opt no-new-privileges:true'; do
+    check "option $option présente" grep -qF -- " $option " <<<" ${args//$'\n'/ } "
+  done
+  refute "commandes de comptes fermées à la clé de déploiement" grep -q account "$BIN/deploy-gate.sh"
+  # Même configuration que le service api de Compose : une variable ajoutée là-bas doit l'être ici.
+  for name in $(sed -n '/^  api:/,/^  [a-z]/s/^      \([A-Z_]*\):.*/\1/p' "$ROOT/deploy/compose.yaml"); do
+    case "$name" in NODE_ENV | HOST | PORT) continue ;; esac
+    check "variable $name de l'API transmise" grep -qE "^$name=" <<<"$args"
+  done
   echo "$passed" >>"$T/passed"
   exit "$failures"
 ) || failures=$((failures + $?))

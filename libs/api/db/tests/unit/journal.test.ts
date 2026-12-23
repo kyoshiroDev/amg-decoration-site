@@ -129,6 +129,16 @@ describe('securityEventSchema', () => {
     },
     { type: 'PASSWORD_CHANGED', ...base, details: { audience: 'CLIENT', via: 'activation' } },
     {
+      type: 'ENROLLMENT_CODE_ISSUED',
+      ...base,
+      details: { audience: 'ADMIN', by: 'issue-enrollment-code', expiresInMinutes: 30 },
+    },
+    {
+      type: 'ACTIVATION_LINK_ISSUED',
+      ...base,
+      details: { audience: 'ADMIN', purpose: 'MFA_RESET', by: 'reset-mfa', expiresInHours: 1 },
+    },
+    {
       type: 'ACTIVATION_LINK_CONSUMED',
       ...base,
       details: { audience: 'ADMIN', purpose: 'INVITATION', enrollmentCode: true },
@@ -264,6 +274,8 @@ describe('securityEventSchema', () => {
       'SESSIONS_REVOKED_ALL',
       'ACCESS_DENIED',
       'CSRF_REJECTED',
+      'ENROLLMENT_CODE_ISSUED',
+      'ACTIVATION_LINK_ISSUED',
       'ACTIVATION_LINK_CONSUMED',
       'ACTIVATION_LINK_REVOKED',
     ]);
