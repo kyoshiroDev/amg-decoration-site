@@ -15,6 +15,7 @@ const integrationEnvSchema = z.strictObject({
   REDIS_PORT: z.string().min(1),
   TEST_REDIS_USER: z.string().min(1),
   TEST_REDIS_PASSWORD: z.string().min(1),
+  TEST_REDIS_PROBE_PASSWORD: z.string().min(1),
 });
 
 export type IntegrationEnv = z.output<typeof integrationEnvSchema>;
@@ -52,5 +53,13 @@ export function integrationConfig(
     REDIS_USER: env.TEST_REDIS_USER,
     REDIS_PASSWORD: env.TEST_REDIS_PASSWORD,
     ...overrides,
+  });
+}
+
+/** Client de sonde (`amg_ci_probe`, CI seulement) : mémoire et vieillissement des clés. */
+export function probeConfig(): LoadedApiConfig {
+  return integrationConfig({
+    REDIS_USER: 'amg_ci_probe',
+    REDIS_PASSWORD: integrationEnv().TEST_REDIS_PROBE_PASSWORD,
   });
 }

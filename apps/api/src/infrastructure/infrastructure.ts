@@ -5,6 +5,8 @@
 import { Logger } from '@nestjs/common';
 import { createPrismaClient, type JournalWriter } from '@amg/api-db';
 import type { Redis } from 'ioredis';
+import { RedisThrottleStore } from '../auth/throttle/redis-throttle-store.js';
+import type { AttemptStore, DeviceStore } from '../auth/throttle/throttle.types.js';
 import type { LoadedApiConfig } from '../config/config.module.js';
 import { createRedisClient, redisKeyPrefix } from '../redis/redis-client.js';
 import { RedisSessionStore } from '../session/redis-session-store.js';
@@ -19,6 +21,8 @@ export const JOURNAL_APPLICATION_NAME = 'amg-api-journal';
 export interface Infrastructure {
   readonly sessionStore: SessionStore;
   readonly onceStore: OnceStore;
+  readonly attemptStore: AttemptStore;
+  readonly deviceStore: DeviceStore;
   readonly journal: JournalWriter;
   /** Magasin de la limitation de débit ; `null` : mémoire du processus (tests seulement). */
   readonly rateLimitRedis: Redis | null;
@@ -51,7 +55,9 @@ export function createInfrastructure(config: LoadedApiConfig): Infrastructure {
     lastRedisErrorLog = now;
     suppressed = 0;
   });
-  const store = new RedisSessionStore({ redis, keyPrefix: redisKeyPrefix(config.env.AMG_ENV) });
+  const keyPrefix = redisKeyPrefix(config.env.AMG_ENV);
+  const store = new RedisSessionStore({ redis, keyPrefix });
+  const throttle = new RedisThrottleStore({ redis, keyPrefix });
   const journal = createPrismaClient({
     connection: {
       host: config.env.DB_HOST,
@@ -70,6 +76,8 @@ export function createInfrastructure(config: LoadedApiConfig): Infrastructure {
   return {
     sessionStore: store,
     onceStore: store,
+    attemptStore: throttle,
+    deviceStore: throttle,
     journal,
     rateLimitRedis: redis,
     start: () => {

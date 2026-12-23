@@ -745,6 +745,8 @@ check "redis.conf : amg_api limité au préfixe de son environnement, sans canal
 check "redis.conf : utilisateur default désactivé" grep -qx 'user default off' "$REDIS_CONF"
 check "redis.conf : sans éviction" grep -qx 'maxmemory-policy noeviction' "$REDIS_CONF"
 refute "redis.conf : ni requirepass ni aclfile" grep -qE '^(requirepass|aclfile)' "$REDIS_CONF"
+refute "redis.conf : utilisateur de sonde de la CI absent" \
+  grep -qE "amg_ci_probe|[+]memory|[+]scan" "$REDIS_CONF"
 check "redis.conf : un seul utilisateur en plus de default" test "$(grep -cE '^user ' "$REDIS_CONF")" = 2
 
 while read -r n; do passed=$((passed + n)); done <"$T/passed"

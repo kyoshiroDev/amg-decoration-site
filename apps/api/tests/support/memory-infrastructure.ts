@@ -5,6 +5,7 @@
 import type { JournalWriter, SecurityEventInput } from '@amg/api-db';
 import type { Infrastructure } from '../../src/infrastructure/infrastructure.js';
 import { MemorySessionStore, TestClock } from './memory-session-store.js';
+import { MemoryThrottleStore } from './memory-throttle-store.js';
 
 /** Journal des tests : événements décodés depuis les valeurs de l'INSERT paramétré. */
 export class MemoryJournal {
@@ -32,18 +33,23 @@ export class MemoryJournal {
 export interface MemoryInfrastructure extends Infrastructure {
   readonly clock: TestClock;
   readonly store: MemorySessionStore;
+  readonly throttle: MemoryThrottleStore;
   readonly journalEvents: MemoryJournal;
 }
 
 export function memoryInfrastructure(clock = new TestClock()): MemoryInfrastructure {
   const store = new MemorySessionStore(clock);
+  const throttle = new MemoryThrottleStore(store);
   const journal = new MemoryJournal();
   return {
     clock,
     store,
+    throttle,
     journalEvents: journal,
     sessionStore: store,
     onceStore: store,
+    attemptStore: throttle,
+    deviceStore: throttle,
     journal: journal.writer,
     rateLimitRedis: null,
     start: () => undefined,

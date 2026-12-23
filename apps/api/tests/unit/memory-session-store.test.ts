@@ -17,7 +17,7 @@ function makeSubject(): Promise<GenerationSubject> {
     cleanup: () => Promise.resolve(),
     plantDevice: (audience, userId, generation) => {
       const token = generateSessionToken();
-      const device = { userId, generation, createdAt: clock.now() };
+      const device = { userId, generation, createdAt: clock.now(), counters: new Map() };
       store.devices.set(`${audience}:${sessionTokenHash(token)}`, device);
       return Promise.resolve(token);
     },

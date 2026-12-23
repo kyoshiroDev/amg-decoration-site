@@ -47,11 +47,19 @@ export class TestClock {
   }
 }
 
+/** Compteur de blocage d'un facteur : tentatives et fin du blocage. */
+export interface MemoryCounter {
+  readonly attempts: number;
+  readonly until: number;
+}
+
 /** Témoin d'appareil : même contenu que le hachage `dev:<audience>:<empreinte>`. */
 export interface MemoryDevice {
   readonly userId: string;
   readonly generation: number;
   readonly createdAt: number;
+  /** Compteurs par facteur, conservés quand le témoin est réémis. */
+  readonly counters: Map<string, MemoryCounter>;
 }
 
 const accountKey = (audience: SessionAudience, userId: string): string => `${audience}:${userId}`;
@@ -78,6 +86,15 @@ export class MemorySessionStore implements SessionStore, OnceStore {
       if (this.unavailable) throw new SessionStoreUnavailableError();
       resolve(operation());
     });
+  }
+
+  /** Horloge et génération partagées avec les compteurs en mémoire (memory-throttle-store.ts). */
+  now(): number {
+    return this.#clock.now();
+  }
+
+  currentGeneration(audience: SessionAudience, userId: string): number {
+    return this.#generation(audience, userId);
   }
 
   #generation(audience: SessionAudience, userId: string): number {

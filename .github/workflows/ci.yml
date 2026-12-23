@@ -138,6 +138,8 @@ jobs:
       # Utilisateur ACL Redis de l'API dans le service jetable ci-dessus (mot de passe public).
       TEST_REDIS_USER: amg_api
       TEST_REDIS_PASSWORD: ci-only-redis-password-public-0123456789
+      # Sonde de mémoire et de vieillissement des clés, propre à la CI (mot de passe public).
+      TEST_REDIS_PROBE_PASSWORD: ci-only-redis-probe-password-public-0123456789
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -149,7 +151,7 @@ jobs:
       - name: Utilisateur ACL Redis de l'API
         env:
           REDIS_CONTAINER: ${{ job.services.redis.id }}
-        run: .github/scripts/redis-acl-ci.sh "$REDIS_CONTAINER" test "$TEST_REDIS_USER" "$TEST_REDIS_PASSWORD"
+        run: .github/scripts/redis-acl-ci.sh "$REDIS_CONTAINER" test "$TEST_REDIS_USER" "$TEST_REDIS_PASSWORD" "$TEST_REDIS_PROBE_PASSWORD"
       # Dépôt public : récupération anonyme de main, sans jeton.
       - name: Migrations déjà fusionnées sur main inchangées
         run: |

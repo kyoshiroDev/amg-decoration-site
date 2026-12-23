@@ -8,6 +8,7 @@ import type { DynamicModule, LoggerService, NestApplicationOptions, Type } from 
 import { AppModule } from './app.module.js';
 import { ConfigModule, type LoadedApiConfig } from './config/config.module.js';
 import { ApiExceptionFilter } from './http/api-exception.filter.js';
+import { registerAfterResponse } from './http/after-response.js';
 import { registerRateLimit } from './http/rate-limit.js';
 import { handleFrameworkError, registerSecurityHeaders } from './http/security-headers.js';
 import { buildTrustProxy } from './http/trust-proxy.js';
@@ -115,6 +116,7 @@ export async function createApp(options: CreateAppOptions): Promise<NestFastifyA
   app.setGlobalPrefix(API_PREFIX);
   const fastify = app.getHttpAdapter().getInstance();
   registerSecurityHeaders(fastify);
+  registerAfterResponse(fastify);
   // Lecture des cookies seulement (aucune signature : le jeton de session est déjà un aléa).
   await fastify.register(fastifyCookie);
   await registerRateLimit(fastify, {
