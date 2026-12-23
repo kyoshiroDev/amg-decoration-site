@@ -18,6 +18,7 @@ import {
   CLIENT_ORIGIN,
   loadTestConfig,
 } from '../support/test-config.js';
+import { createSessionIn } from '../support/session-store-contract.js';
 import { createTestApp } from './app.js';
 
 export interface SessionTestApp {
@@ -51,7 +52,7 @@ export function createSession(
   audience: SessionAudience,
   userId: string = randomUUID(),
 ): Promise<CreatedSession> {
-  return infra.store.create({
+  return createSessionIn(infra.store, {
     userId,
     audience,
     stage: 'AUTHENTICATED',

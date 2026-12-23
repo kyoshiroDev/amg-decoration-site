@@ -6,11 +6,13 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   SESSION_POLICIES,
-  type SessionStore,
+  type CreatedSession,
+  type NewSession,
   type OnceStore,
+  type SessionStore,
 } from '../../src/session/session.types.js';
 import { generateSessionToken } from '../../src/session/session-token.js';
-import type { TestClock } from './memory-infrastructure.js';
+import type { TestClock } from './memory-session-store.js';
 
 export interface ContractSubject {
   readonly store: SessionStore & OnceStore;
@@ -19,6 +21,17 @@ export interface ContractSubject {
 }
 
 const MINUTE = 60_000;
+
+/** Crée une session, ou échoue : les refus (`stale`, `full`) ont leurs propres tests. */
+export async function createSessionIn(
+  store: SessionStore,
+  session: Omit<NewSession, 'generation'> & { readonly generation?: number },
+): Promise<CreatedSession> {
+  const created = await store.create({ generation: 0, ...session });
+  if (created.status !== 'created') throw new Error(`session non créée : ${created.status}`);
+  const { token, record, evicted } = created;
+  return { token, record, evicted };
+}
 
 export function describeSessionStoreContract(
   name: string,
@@ -47,7 +60,7 @@ export function describeSessionStoreContract(
 
     it('crée une session relue à l’identique, sans jamais rendre le jeton dans l’enregistrement', async () => {
       const { store } = await setup();
-      const created = await store.create(newSession('CLIENT'));
+      const created = await createSessionIn(store, newSession('CLIENT'));
       expect(created.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
       expect(created.evicted).toEqual([]);
       const lookup = await store.validate(created.token, 'CLIENT');
@@ -57,7 +70,7 @@ export function describeSessionStoreContract(
 
     it('prolonge la session à chaque validation (dernière activité)', async () => {
       const { store, clock } = await setup();
-      const { token, record } = await store.create(newSession('ADMIN'));
+      const { token, record } = await createSessionIn(store, newSession('ADMIN'));
       clock.advance(10 * MINUTE);
       const lookup = await store.validate(token, 'ADMIN');
       expect(lookup.status === 'valid' && lookup.record.lastSeenAt).toBe(
@@ -69,7 +82,7 @@ export function describeSessionStoreContract(
       'expire une session %s par inactivité, et la supprime',
       async (audience) => {
         const { store, clock } = await setup();
-        const { token, record } = await store.create(newSession(audience));
+        const { token, record } = await createSessionIn(store, newSession(audience));
         clock.advance(SESSION_POLICIES[audience].idleTimeoutMs - 1);
         expect((await store.validate(token, audience)).status).toBe('valid');
         clock.advance(SESSION_POLICIES[audience].idleTimeoutMs);
@@ -83,7 +96,7 @@ export function describeSessionStoreContract(
 
     it('expire une session admin à 12 h même active', async () => {
       const { store, clock } = await setup();
-      const { token, record } = await store.create(newSession('ADMIN'));
+      const { token, record } = await createSessionIn(store, newSession('ADMIN'));
       const step = 25 * MINUTE;
       while (clock.now() + step < record.absoluteExpiresAt) {
         clock.advance(step);
@@ -96,7 +109,7 @@ export function describeSessionStoreContract(
 
     it('expire une session client à 14 jours même active', async () => {
       const { store, clock } = await setup();
-      const { token, record } = await store.create(newSession('CLIENT'));
+      const { token, record } = await createSessionIn(store, newSession('CLIENT'));
       const step = 23 * 60 * MINUTE;
       while (clock.now() + step < record.absoluteExpiresAt) {
         clock.advance(step);
@@ -109,7 +122,7 @@ export function describeSessionStoreContract(
 
     it('refuse une session présentée à l’autre audience, sans la prolonger ni la supprimer', async () => {
       const { store, clock } = await setup();
-      const { token, record } = await store.create(newSession('CLIENT'));
+      const { token, record } = await createSessionIn(store, newSession('CLIENT'));
       clock.advance(5 * MINUTE);
       expect(await store.validate(token, 'ADMIN')).toEqual({
         status: 'audience',
@@ -129,7 +142,7 @@ export function describeSessionStoreContract(
 
     it('rotation : nouveau jeton et nouvel identifiant, l’ancien ne sert plus, durée absolue conservée', async () => {
       const { store, clock } = await setup();
-      const { token, record } = await store.create(newSession('ADMIN'));
+      const { token, record } = await createSessionIn(store, newSession('ADMIN'));
       clock.advance(3 * MINUTE);
       const rotated = await store.rotate(token, 'ADMIN', { reauthenticated: true });
       expect(rotated).not.toBeNull();
@@ -149,7 +162,7 @@ export function describeSessionStoreContract(
 
     it('rotation refusée pour une session expirée ou d’une autre audience', async () => {
       const { store, clock } = await setup();
-      const client = await store.create(newSession('CLIENT'));
+      const client = await createSessionIn(store, newSession('CLIENT'));
       expect(await store.rotate(client.token, 'ADMIN')).toBeNull();
       expect((await store.validate(client.token, 'CLIENT')).status).toBe('valid');
       clock.advance(SESSION_POLICIES.CLIENT.idleTimeoutMs);
@@ -158,7 +171,7 @@ export function describeSessionStoreContract(
 
     it('révoque une session par son jeton', async () => {
       const { store } = await setup();
-      const { token, record } = await store.create(newSession('ADMIN'));
+      const { token, record } = await createSessionIn(store, newSession('ADMIN'));
       expect(await store.revoke(token, 'CLIENT')).toBeNull();
       expect(await store.revoke(token, 'ADMIN')).toEqual(record);
       expect(await store.validate(token, 'ADMIN')).toEqual({ status: 'absent' });
@@ -167,8 +180,8 @@ export function describeSessionStoreContract(
 
     it('révoque une session par identifiant public, dans le compte seulement', async () => {
       const { store } = await setup();
-      const mine = await store.create(newSession('CLIENT'));
-      const other = await store.create(newSession('CLIENT'));
+      const mine = await createSessionIn(store, newSession('CLIENT'));
+      const other = await createSessionIn(store, newSession('CLIENT'));
       expect(
         await store.revokeByPublicId(mine.record.userId, 'CLIENT', other.record.publicId),
       ).toBe(false);
@@ -182,9 +195,9 @@ export function describeSessionStoreContract(
     it('révoque toutes les sessions d’un compte, pas celles des autres', async () => {
       const { store } = await setup();
       const userId = randomUUID();
-      const first = await store.create(newSession('CLIENT', userId));
-      const second = await store.create(newSession('CLIENT', userId));
-      const other = await store.create(newSession('CLIENT'));
+      const first = await createSessionIn(store, newSession('CLIENT', userId));
+      const second = await createSessionIn(store, newSession('CLIENT', userId));
+      const other = await createSessionIn(store, newSession('CLIENT'));
       expect(await store.revokeAll(userId, 'CLIENT')).toBe(2);
       expect(await store.validate(first.token, 'CLIENT')).toEqual({ status: 'absent' });
       expect(await store.validate(second.token, 'CLIENT')).toEqual({ status: 'absent' });
@@ -200,10 +213,10 @@ export function describeSessionStoreContract(
         const max = SESSION_POLICIES[audience].maxSessions;
         const sessions = [];
         for (let i = 0; i < max; i += 1) {
-          sessions.push(await store.create(newSession(audience, userId)));
+          sessions.push(await createSessionIn(store, newSession(audience, userId)));
           clock.advance(1_000);
         }
-        const extra = await store.create(newSession(audience, userId));
+        const extra = await createSessionIn(store, newSession(audience, userId));
         const [oldest] = sessions;
         expect(extra.evicted).toEqual([oldest?.record.publicId]);
         expect(await store.validate(oldest?.token ?? '', audience)).toEqual({ status: 'absent' });
@@ -217,10 +230,10 @@ export function describeSessionStoreContract(
       const { store, clock } = await setup();
       const userId = randomUUID();
       for (let i = 0; i < SESSION_POLICIES.ADMIN.maxSessions; i += 1) {
-        await store.create(newSession('ADMIN', userId));
+        await createSessionIn(store, newSession('ADMIN', userId));
       }
       clock.advance(SESSION_POLICIES.ADMIN.idleTimeoutMs);
-      const fresh = await store.create(newSession('ADMIN', userId));
+      const fresh = await createSessionIn(store, newSession('ADMIN', userId));
       expect(fresh.evicted).toEqual([]);
       expect(await store.list(userId, 'ADMIN')).toEqual([fresh.record]);
     });
@@ -228,14 +241,14 @@ export function describeSessionStoreContract(
     it('liste les sessions vivantes du compte, de la plus ancienne à la plus récente', async () => {
       const { store, clock } = await setup();
       const userId = randomUUID();
-      const first = await store.create(newSession('CLIENT', userId));
+      const first = await createSessionIn(store, newSession('CLIENT', userId));
       clock.advance(1_000);
-      const second = await store.create({
+      const second = await createSessionIn(store, {
         ...newSession('CLIENT', userId),
         device: null,
         network: null,
       });
-      await store.create(newSession('ADMIN', userId));
+      await createSessionIn(store, newSession('ADMIN', userId));
       expect(await store.list(userId, 'CLIENT')).toEqual([first.record, second.record]);
       expect(second.record.device).toBeNull();
     });
