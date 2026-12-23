@@ -32,10 +32,14 @@ export class SecretChanges {
     private readonly journal: AuthJournal,
   ) {}
 
-  /** `INCR₁` ; 401 si une autre révocation a eu lieu (rien n'est modifié). */
-  async begin(reply: FastifyReply, session: AuthenticatedAccess): Promise<number> {
+  /** `INCR₁` ; 401 (`refusal`) si une autre révocation a eu lieu (rien n'est modifié). */
+  async begin(
+    reply: FastifyReply,
+    session: AuthenticatedAccess,
+    refusal?: string,
+  ): Promise<number> {
     const generation = await this.store.beginSecretChange(session.record);
-    if (generation === null) throw this.sessions.lost(reply, session.audience);
+    if (generation === null) throw this.sessions.lost(reply, session.audience, refusal);
     return generation;
   }
 

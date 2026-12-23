@@ -11,22 +11,24 @@ import {
 import {
   parseCount,
   parseCreation,
-  parseFailure,
   parseGeneration,
   parseList,
   parseLookup,
   parsePromotion,
+  parseReservation,
   parseRevoked,
   parseRotatedAlone,
   parseRotation,
+  parseSettlement,
 } from './session-replies.js';
 import {
   CREATE_SCRIPT,
   LIST_SCRIPT,
-  RECORD_FAILURE_SCRIPT,
+  RESERVE_ATTEMPT_SCRIPT,
   REVOKE_PUBLIC_ID_SCRIPT,
   REVOKE_SCRIPT,
   ROTATE_SCRIPT,
+  SETTLE_ATTEMPT_SCRIPT,
   VALIDATE_SCRIPT,
 } from './session-scripts.js';
 import {
@@ -44,6 +46,9 @@ import {
   SESSION_POLICIES,
   STORED_FIELDS,
   SessionStoreUnavailableError,
+  type AttemptReservation,
+  type AttemptSettlement,
+  type AttemptVerdict,
   type IssuedSession,
   type NewSession,
   type OnceStore,
@@ -54,7 +59,6 @@ import {
   type RotatedAloneSession,
   type SessionAudience,
   type SessionCreation,
-  type SessionFailure,
   type SessionLookup,
   type SessionPolicy,
   type SessionRecord,
@@ -244,12 +248,26 @@ export class RedisSessionStore implements SessionStore, OnceStore {
     };
   }
 
-  recordFailure(token: string, audience: SessionAudience): Promise<SessionFailure | null> {
-    return this.#run(parseFailure, RECORD_FAILURE_SCRIPT, [
+  reserveAttempt(token: string, audience: SessionAudience): Promise<AttemptReservation> {
+    return this.#run(parseReservation, RESERVE_ATTEMPT_SCRIPT, [
       this.#time(),
       sessionTokenHash(token),
       audience,
       SESSION_FAILURE_LIMIT,
+    ]);
+  }
+
+  settleAttempt(
+    token: string,
+    audience: SessionAudience,
+    verdict: AttemptVerdict,
+  ): Promise<AttemptSettlement> {
+    return this.#run(parseSettlement, SETTLE_ATTEMPT_SCRIPT, [
+      this.#time(),
+      sessionTokenHash(token),
+      audience,
+      SESSION_FAILURE_LIMIT,
+      verdict,
     ]);
   }
 

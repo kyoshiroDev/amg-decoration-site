@@ -1,6 +1,8 @@
 // Changement de mot de passe et fermeture des sessions sur PostgreSQL et Redis réels (ADR-0024,
 // sections 1, 2 et 6) : courses entre sessions du même compte.
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { PasswordHasher } from '../../src/auth/password/password-hasher.js';
+import { PASSWORD_HASHER } from '../../src/auth/password/password.module.js';
 import type { Browser } from '../support/browser.js';
 import { PASSWORD, WRONG_PASSWORD } from '../support/credentials.js';
 import { RealApp, type RealAccount } from '../support/real-app.js';
@@ -65,4 +67,20 @@ describe('courses', () => {
     expect(await alive(browsers)).toBeLessThanOrEqual(1);
     expect((await t.sessions.list(account.id, 'CLIENT')).length).toBeLessThanOrEqual(1);
   });
+});
+
+it('18 ré-authentifications simultanées : 5 vérifications au plus, session fermée une fois', async () => {
+  const account = await t.seed('CLIENT');
+  const browser = t.browser('CLIENT');
+  await browser.login(account.email, PASSWORD);
+  const verify = vi.spyOn(t.app.get<PasswordHasher>(PASSWORD_HASHER), 'verify');
+  const responses = await Promise.all(
+    Array.from({ length: 18 }, () => browser.post('/auth/reauth', { password: WRONG_PASSWORD })),
+  );
+  expect(verify.mock.calls.length).toBeLessThanOrEqual(5);
+  verify.mockRestore();
+  expect(responses.map(({ statusCode }) => statusCode)).toEqual(Array<number>(18).fill(401));
+  expect(await t.sessions.list(account.id, 'CLIENT')).toEqual([]);
+  const types = (await t.events(account.id)).map(({ type }) => type);
+  expect(types.filter((type) => type === 'SESSION_REVOKED')).toHaveLength(1);
 });

@@ -99,7 +99,8 @@ export class EnrollmentService {
     }
     const { target, proof, enrollmentCode } = await this.#authorize(request, reply, session, body);
 
-    const generation = await this.changes.begin(reply, session);
+    const refusal = proof === null ? undefined : WRONG_CODE_MESSAGE;
+    const generation = await this.changes.begin(reply, session, refusal);
     const encrypted = encryptTotpSecret(this.keys, userId, secret);
     const { outcome, recoveryCodes } = await withRecoveryCodes(this.keys, userId, (hmacs) =>
       this.accounts.enrollFactor({ userId, secret: encrypted, step, recoveryHmacs: hmacs, target }),

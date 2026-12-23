@@ -155,7 +155,7 @@ describe('refus', () => {
   it('30 vérifications par IP et par 15 minutes', async () => {
     const seeded = await t.seed('CLIENT', { factor: true });
     const browser = await pending(seeded);
-    vi.spyOn(t.infra.store, 'recordFailure').mockResolvedValue(null);
+    vi.spyOn(t.infra.store, 'reserveAttempt').mockResolvedValue('reserved');
     const cookies = new Map(browser.cookies);
     let last = 0;
     for (let i = 0; i < 31; i += 1) {

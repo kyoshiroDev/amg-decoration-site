@@ -2,9 +2,12 @@
 // erreur, traduite en 503 par le magasin (jamais d'accès accordé sur une réponse mal comprise).
 import { z } from 'zod';
 import {
+  ATTEMPT_RESERVATIONS,
+  ATTEMPT_SETTLEMENTS,
   STORED_FIELDS,
   storedSessionSchema,
-  type SessionFailure,
+  type AttemptReservation,
+  type AttemptSettlement,
   type SessionLookup,
   type SessionRecord,
 } from './session.types.js';
@@ -39,7 +42,8 @@ const rotatedAlone = z.union([
   z.null(),
   z.tuple([z.literal('rotated'), count, z.union([z.literal(0), z.literal(1)]), record]),
 ]);
-const failure = z.union([z.null(), tagged('counted'), tagged('revoked')]);
+const attemptReservation = z.enum(ATTEMPT_RESERVATIONS);
+const attemptSettlement = z.enum(ATTEMPT_SETTLEMENTS);
 
 export const parseCount = (reply: unknown): number => count.parse(reply);
 
@@ -95,11 +99,10 @@ export function parseRotatedAlone(
   return { revoked: parsed[1], deviceReissued: parsed[2] === 1, record: parsed[3] };
 }
 
-export function parseFailure(reply: unknown): SessionFailure | null {
-  const parsed = failure.parse(reply);
-  if (parsed === null) return null;
-  return { revoked: parsed[0] === 'revoked', record: record.parse(parsed.slice(1)) };
-}
+export const parseReservation = (reply: unknown): AttemptReservation =>
+  attemptReservation.parse(reply);
+export const parseSettlement = (reply: unknown): AttemptSettlement =>
+  attemptSettlement.parse(reply);
 
 export function parseRevoked(reply: unknown): SessionRecord | null {
   return reply === null ? null : record.parse(reply);

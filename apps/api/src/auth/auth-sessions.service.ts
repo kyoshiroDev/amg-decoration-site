@@ -5,7 +5,6 @@ import type { AuthStepResponse } from '@amg/shared-schemas';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { deviceCookie, setDeviceCookie } from '../access/device-cookies.js';
 import { clearPreSessionCookie } from '../access/pre-session.js';
-import type { AuthenticatedAccess } from '../access/request-access.js';
 import {
   SESSION_COOKIE_NAMES,
   clearSessionCookie,
@@ -137,31 +136,12 @@ export class AuthSessions {
   }
 
   /**
-   * Échec compté dans la session ; au 5e, elle est supprimée et son cookie effacé (événement pour
-   * une session complète seulement : une session en attente n'a jamais été ouverte).
+   * Session perdue pendant l'opération (révoquée ou promue par une autre requête) : 401. Après une
+   * saisie vérifiée, `refusal` est le message d'une saisie fausse : rien ne dit qu'elle était juste.
    */
-  async countFailure(
-    request: FastifyRequest,
-    reply: FastifyReply,
-    { audience, record, token }: AuthenticatedAccess,
-  ): Promise<void> {
-    const failure = await this.sessions.recordFailure(token, audience);
-    if (failure === null || failure.revoked) clearSessionCookie(reply, audience);
-    if (failure?.revoked !== true || record.stage !== 'AUTHENTICATED') return;
-    await this.journal.record(
-      request,
-      { audience, userId: record.userId },
-      {
-        type: 'SESSION_REVOKED',
-        details: { audience, reason: 'reauth-failures', sessionId: record.publicId },
-      },
-    );
-  }
-
-  /** Session perdue pendant l'opération (révoquée ou promue par une autre requête) : 401. */
-  lost(reply: FastifyReply, audience: SessionAudience): ApiError {
+  lost(reply: FastifyReply, audience: SessionAudience, refusal?: string): ApiError {
     clearSessionCookie(reply, audience);
-    return new ApiError(401);
+    return new ApiError(401, refusal === undefined ? {} : { message: refusal });
   }
 
   #issue(reply: FastifyReply, { token, record }: CreatedSession): AuthStepResponse {

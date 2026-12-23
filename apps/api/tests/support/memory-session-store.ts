@@ -16,6 +16,9 @@ import {
   SESSION_POLICIES,
   SessionStoreUnavailableError,
   idleExpiresAt,
+  type AttemptReservation,
+  type AttemptSettlement,
+  type AttemptVerdict,
   type IssuedSession,
   type NewSession,
   type OnceStore,
@@ -26,7 +29,6 @@ import {
   type RotatedAloneSession,
   type SessionAudience,
   type SessionCreation,
-  type SessionFailure,
   type SessionLookup,
   type SessionRecord,
   type SessionStore,
@@ -331,16 +333,34 @@ export class MemorySessionStore implements SessionStore, OnceStore {
     });
   }
 
-  recordFailure(token: string, audience: SessionAudience): Promise<SessionFailure | null> {
+  reserveAttempt(token: string, audience: SessionAudience): Promise<AttemptReservation> {
     return this.#atomic(() => {
       const hash = sessionTokenHash(token);
       const record = this.#usable(hash);
-      if (record?.audience !== audience) return null;
-      const failed = { ...record, failures: record.failures + 1 };
-      const revoked = failed.failures >= SESSION_FAILURE_LIMIT;
-      if (revoked) this.#sessions.delete(hash);
-      else this.#sessions.set(hash, failed);
-      return { revoked, record: failed };
+      if (record?.audience !== audience) return 'absent';
+      if (record.failures >= SESSION_FAILURE_LIMIT) return 'exhausted';
+      this.#sessions.set(hash, { ...record, failures: record.failures + 1 });
+      return 'reserved';
+    });
+  }
+
+  settleAttempt(
+    token: string,
+    audience: SessionAudience,
+    verdict: AttemptVerdict,
+  ): Promise<AttemptSettlement> {
+    return this.#atomic(() => {
+      const hash = sessionTokenHash(token);
+      const record = this.#usable(hash);
+      if (record?.audience !== audience) return 'absent';
+      if (verdict === 'failed') {
+        if (record.failures < SESSION_FAILURE_LIMIT) return 'kept';
+        this.#sessions.delete(hash);
+        return 'revoked';
+      }
+      const failures = verdict === 'released' ? Math.max(record.failures - 1, 0) : 0;
+      this.#sessions.set(hash, { ...record, failures });
+      return 'kept';
     });
   }
 

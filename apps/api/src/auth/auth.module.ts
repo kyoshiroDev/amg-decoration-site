@@ -31,6 +31,7 @@ import { PasswordChangeService } from './password-change.service.js';
 import { ReauthService } from './reauth.service.js';
 import { RecoveryCodesService } from './recovery-codes.service.js';
 import { SecretChanges } from './secret-changes.service.js';
+import { SessionAttempts } from './session-attempts.service.js';
 
 @Module({
   imports: [AccountModule, SessionModule],
@@ -65,6 +66,7 @@ import { SecretChanges } from './secret-changes.service.js';
     ReauthService,
     RecoveryCodesService,
     SecretChanges,
+    SessionAttempts,
   ],
 })
 export class AuthModule {}

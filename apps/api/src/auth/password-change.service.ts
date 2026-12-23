@@ -9,13 +9,15 @@ import { PasswordRejectedError } from '../http/password-rejected.js';
 import { ACCOUNT_STORE, type AccountStore } from './account/account-store.js';
 import { AuthJournal } from './auth-journal.service.js';
 import { AuthLimits } from './auth-limits.service.js';
-import { AuthSessions } from './auth-sessions.service.js';
-import type { Argon2Queue } from './password/argon2-queue.js';
+import type { Argon2Queue, Argon2Slot } from './password/argon2-queue.js';
 import type { PasswordHasher } from './password/password-hasher.js';
 import type { PasswordPolicy } from './password/password-policy.service.js';
 import { ARGON2_QUEUE, PASSWORD_HASHER, PASSWORD_POLICY } from './password/password.module.js';
 import { REAUTH_REFUSED_MESSAGE } from './reauth.service.js';
 import { SecretChanges } from './secret-changes.service.js';
+import { SessionAttempts } from './session-attempts.service.js';
+
+const RULES = { refusal: REAUTH_REFUSED_MESSAGE, onSuccess: 'succeeded' } as const;
 
 @Injectable()
 export class PasswordChangeService {
@@ -25,7 +27,7 @@ export class PasswordChangeService {
     @Inject(PASSWORD_HASHER) private readonly hasher: PasswordHasher,
     @Inject(PASSWORD_POLICY) private readonly policy: PasswordPolicy,
     private readonly limits: AuthLimits,
-    private readonly sessions: AuthSessions,
+    private readonly attempts: SessionAttempts,
     private readonly changes: SecretChanges,
     private readonly journal: AuthJournal,
   ) {}
@@ -49,13 +51,18 @@ export class PasswordChangeService {
       currentPassword,
     });
     if (reasons.length > 0) throw new PasswordRejectedError(reasons);
-    const next = await this.#hashIfCurrent(passwordHash, currentPassword, newPassword);
-    if (next === null) {
-      await this.sessions.countFailure(request, reply, session);
-      throw new ApiError(401, { message: REAUTH_REFUSED_MESSAGE });
+    // Place dans la file AVANT la réservation de l'essai (file pleine : 503, rien n'est compté).
+    const slot = this.queue.acquire();
+    let next: string;
+    try {
+      next = await this.attempts.guarded(request, reply, session, RULES, () =>
+        this.#hashIfCurrent(slot, passwordHash, currentPassword, newPassword),
+      );
+    } finally {
+      slot.release();
     }
 
-    const generation = await this.changes.begin(reply, session);
+    const generation = await this.changes.begin(reply, session, REAUTH_REFUSED_MESSAGE);
     if (!(await this.accounts.changePassword(userId, passwordHash, next))) {
       throw this.changes.aborted(reply, audience);
     }
@@ -71,14 +78,13 @@ export class PasswordChangeService {
     return { csrfToken };
   }
 
-  /** Nouvelle empreinte, dans une seule place de la file ; `null` : mot de passe actuel faux. */
-  async #hashIfCurrent(phc: string, current: string, next: string): Promise<string | null> {
-    const slot = this.queue.acquire();
-    try {
-      if (!(await this.hasher.verify(slot, phc, current))) return null;
-      return await this.hasher.hash(slot, next);
-    } finally {
-      slot.release();
-    }
+  /** Nouvelle empreinte, dans la même place de la file ; `false` : mot de passe actuel faux. */
+  async #hashIfCurrent(
+    slot: Argon2Slot,
+    phc: string,
+    current: string,
+    next: string,
+  ): Promise<string | false> {
+    return (await this.hasher.verify(slot, phc, current)) && this.hasher.hash(slot, next);
   }
 }

@@ -46,7 +46,7 @@ export const PENDING_SESSION_POLICIES: Readonly<Record<PendingStage, PendingSess
 /** Sessions en attente au plus par compte, hors de la limite des sessions complètes. */
 export const MAX_PENDING_SESSIONS = 3;
 
-/** Échecs de vérification dans une session avant sa révocation. */
+/** Essais de vérification d'une session, ratés ou en cours, avant sa révocation. */
 export const SESSION_FAILURE_LIMIT = 5;
 
 /** Durée de vie d'un témoin d'appareil (cookie et enregistrement Redis). */
@@ -75,7 +75,7 @@ export interface SessionRecord {
   readonly network: string | null;
   /** Génération du compte à la création : périmée, la session est refusée et supprimée. */
   readonly generation: number;
-  /** Échecs de vérification dans cette session (codes en attente, ré-authentifications). */
+  /** Essais ratés ou en cours dans cette session (codes en attente, ré-authentifications). */
   readonly failures: number;
   /** Enrôlement préautorisé par un code d'enrôlement déjà consommé (activation). */
   readonly enrollmentAuthorized: boolean;
@@ -167,11 +167,17 @@ export interface RotatedAloneSession extends IssuedSession {
   readonly deviceToken: string | null;
 }
 
-/** Échec compté dans une session ; au seuil, elle est révoquée. */
-export interface SessionFailure {
-  readonly revoked: boolean;
-  readonly record: SessionRecord;
-}
+/** Réservation d'un essai : accordée, refusée (5 essais déjà pris) ou session absente. */
+export const ATTEMPT_RESERVATIONS = ['reserved', 'exhausted', 'absent'] as const;
+export type AttemptReservation = (typeof ATTEMPT_RESERVATIONS)[number];
+
+/**
+ * Suite d'un essai réservé : échec (la session est révoquée si tous les essais sont pris), essai
+ * rendu (non vérifié) ou réussite (compteur remis à zéro).
+ */
+export type AttemptVerdict = 'failed' | 'released' | 'succeeded';
+export const ATTEMPT_SETTLEMENTS = ['kept', 'revoked', 'absent'] as const;
+export type AttemptSettlement = (typeof ATTEMPT_SETTLEMENTS)[number];
 
 /** Résultat de la validation d'un jeton présenté à une audience. */
 export type SessionLookup =
@@ -202,8 +208,13 @@ export interface SessionStore {
   promote(request: PromoteRequest): Promise<PromotedSession | null>;
   /** Toutes les sessions du compte supprimées sauf la courante, réécrite ; `null` : refus (401). */
   revokeOthersAndRotate(request: RevokeOthersRequest): Promise<RotatedAloneSession | null>;
-  /** Compte un échec de vérification ; `null` si la session n'existe plus. */
-  recordFailure(token: string, audience: SessionAudience): Promise<SessionFailure | null>;
+  /** Réserve un essai AVANT la vérification : jamais plus de 5 en cours ou ratés. */
+  reserveAttempt(token: string, audience: SessionAudience): Promise<AttemptReservation>;
+  settleAttempt(
+    token: string,
+    audience: SessionAudience,
+    verdict: AttemptVerdict,
+  ): Promise<AttemptSettlement>;
   /** Révoque la session du jeton (de cette audience) ; rend l'enregistrement révoqué. */
   revoke(token: string, audience: SessionAudience): Promise<SessionRecord | null>;
   /** Révoque une session complète du compte par son identifiant public ; `false` si inconnue. */

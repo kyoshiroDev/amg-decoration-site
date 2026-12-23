@@ -1,7 +1,7 @@
 // Contrat des étapes et de la génération des sessions (ADR-0024, section 1), éprouvé à l'identique sur
 // le magasin en mémoire et sur Redis : sessions en attente à délais propres et hors de la limite,
 // éviction selon l'appareil connu, création refusée sur génération périmée, promotions, « fermer les
-// autres sessions », échecs comptés, concurrence.
+// autres sessions », essais réservés, concurrence.
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { generateSessionToken } from '../../src/session/session-token.js';
@@ -13,6 +13,7 @@ import {
   type CreatedSession,
   type SessionAudience,
   type SessionStage,
+  type SessionStore,
 } from '../../src/session/session.types.js';
 import { createSessionIn, type ContractSubject } from './session-store-contract.js';
 
@@ -342,7 +343,7 @@ export function describeSessionGenerationContract(
       it('après un changement de secret (G1), ré-authentification à maintenant', async () => {
         const { store, open, clock } = await setup();
         const current = await open('AUTHENTICATED');
-        await store.recordFailure(current.token, 'CLIENT');
+        await store.reserveAttempt(current.token, 'CLIENT');
         clock.advance(MINUTE);
         const secretChangeGeneration = (await store.beginSecretChange(current.record)) ?? -1;
         const rotated = await store.revokeOthersAndRotate({
@@ -477,31 +478,62 @@ export function describeSessionGenerationContract(
       });
     });
 
-    describe('échecs dans une session', () => {
-      it('compte, puis révoque la session au seuil', async () => {
+    describe('essais dans une session', () => {
+      const failures = async (store: SessionStore, token: string): Promise<number | null> => {
+        const lookup = await store.validate(token, 'CLIENT');
+        return lookup.status === 'valid' ? lookup.record.failures : null;
+      };
+
+      it('réserve puis compte chaque échec ; révoque la session au dernier', async () => {
         const { store, open, alive } = await setup();
         const pending = await open('MFA_REQUIRED');
-        for (let failures = 1; failures < SESSION_FAILURE_LIMIT; failures += 1) {
-          expect(await store.recordFailure(pending.token, 'CLIENT')).toMatchObject({
-            revoked: false,
-            record: { failures },
-          });
-          expect(await alive(pending)).toBe(true);
+        for (let count = 1; count <= SESSION_FAILURE_LIMIT; count += 1) {
+          expect(await store.reserveAttempt(pending.token, 'CLIENT')).toBe('reserved');
+          expect(await failures(store, pending.token)).toBe(count);
+          const last = count === SESSION_FAILURE_LIMIT;
+          expect(await store.settleAttempt(pending.token, 'CLIENT', 'failed')).toBe(
+            last ? 'revoked' : 'kept',
+          );
+          expect(await alive(pending)).toBe(!last);
         }
-        expect(await store.recordFailure(pending.token, 'CLIENT')).toMatchObject({
-          revoked: true,
-          record: { publicId: pending.record.publicId },
-        });
-        expect(await alive(pending)).toBe(false);
-        expect(await store.recordFailure(pending.token, 'CLIENT')).toBeNull();
+        expect(await store.reserveAttempt(pending.token, 'CLIENT')).toBe('absent');
+        expect(await store.settleAttempt(pending.token, 'CLIENT', 'failed')).toBe('absent');
       });
 
-      it('échecs concurrents tous comptés ; une ré-authentification réussie remet à zéro', async () => {
+      it('18 réservations simultanées : 5 accordées, session gardée tant que rien n’a échoué', async () => {
+        const { store, open, alive } = await setup();
+        const session = await open('AUTHENTICATED');
+        const reserve = () => store.reserveAttempt(session.token, 'CLIENT');
+        const results = await Promise.all(Array.from({ length: 18 }, reserve));
+        expect(results.filter((result) => result === 'reserved')).toHaveLength(
+          SESSION_FAILURE_LIMIT,
+        );
+        expect(results.filter((result) => result === 'exhausted')).toHaveLength(13);
+        expect(await alive(session)).toBe(true);
+        expect(await store.settleAttempt(session.token, 'CLIENT', 'failed')).toBe('revoked');
+        expect(await alive(session)).toBe(false);
+      });
+
+      it('essai rendu : ne compte plus, jamais sous zéro ; réussite : remise à zéro', async () => {
+        const { store, open } = await setup();
+        const { token } = await open('AUTHENTICATED');
+        expect(await store.settleAttempt(token, 'CLIENT', 'released')).toBe('kept');
+        expect(await failures(store, token)).toBe(0);
+        for (let i = 0; i < SESSION_FAILURE_LIMIT; i += 1) {
+          await store.reserveAttempt(token, 'CLIENT');
+        }
+        expect(await store.settleAttempt(token, 'CLIENT', 'released')).toBe('kept');
+        expect(await failures(store, token)).toBe(SESSION_FAILURE_LIMIT - 1);
+        // Un échec parmi des essais tous rendus ou en cours sous la limite ne ferme rien.
+        expect(await store.settleAttempt(token, 'CLIENT', 'failed')).toBe('kept');
+        expect(await store.settleAttempt(token, 'CLIENT', 'succeeded')).toBe('kept');
+        expect(await failures(store, token)).toBe(0);
+      });
+
+      it('une rotation garde les essais ; une ré-authentification réussie les remet à zéro', async () => {
         const { store, open } = await setup();
         const session = await open('AUTHENTICATED');
-        await Promise.all([1, 2, 3].map(() => store.recordFailure(session.token, 'CLIENT')));
-        const lookup = await store.validate(session.token, 'CLIENT');
-        expect(lookup).toMatchObject({ status: 'valid', record: { failures: 3 } });
+        await Promise.all([1, 2, 3].map(() => store.reserveAttempt(session.token, 'CLIENT')));
         const plain = await store.rotate(session.token, 'CLIENT');
         expect(plain?.record.failures).toBe(3);
         const reauthenticated = await store.rotate(plain?.token ?? '', 'CLIENT', {
@@ -510,13 +542,14 @@ export function describeSessionGenerationContract(
         expect(reauthenticated?.record.failures).toBe(0);
       });
 
-      it('rien n’est compté depuis l’autre audience', async () => {
+      it('rien n’est réservé ni réglé depuis l’autre audience', async () => {
         const { store, open } = await setup();
-        const session = await open('AUTHENTICATED');
-        expect(await store.recordFailure(session.token, 'ADMIN')).toBeNull();
-        expect(await store.validate(session.token, 'CLIENT')).toMatchObject({
-          record: { failures: 0 },
-        });
+        const { token } = await open('AUTHENTICATED');
+        expect(await store.reserveAttempt(token, 'ADMIN')).toBe('absent');
+        expect(await failures(store, token)).toBe(0);
+        await store.reserveAttempt(token, 'CLIENT');
+        expect(await store.settleAttempt(token, 'ADMIN', 'succeeded')).toBe('absent');
+        expect(await failures(store, token)).toBe(1);
       });
     });
   });

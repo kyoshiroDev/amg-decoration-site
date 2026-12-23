@@ -18,6 +18,7 @@ import { AuthSessions } from './auth-sessions.service.js';
 import { FactorProofs } from './factor-proof.service.js';
 import { FactorVerifier } from './factor-verifier.service.js';
 import type { AuthKeys } from './keys/auth-keys.js';
+import { WRONG_CODE_MESSAGE } from './mfa.service.js';
 import { withRecoveryCodes } from './recovery-code-batch.js';
 
 @Injectable()
@@ -46,7 +47,7 @@ export class RecoveryCodesService {
     const verified = await this.proofs.require(request, reply, session, body, 'regenerate');
 
     const rotated = await this.store.rotate(token, audience);
-    if (rotated === null) throw this.sessions.lost(reply, audience);
+    if (rotated === null) throw this.sessions.lost(reply, audience, WRONG_CODE_MESSAGE);
     setSessionCookie(reply, audience, rotated.token);
     const { outcome, recoveryCodes } = await withRecoveryCodes(this.keys, userId, (hmacs) =>
       this.accounts.regenerateRecoveryCodes({

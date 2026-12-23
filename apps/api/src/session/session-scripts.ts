@@ -1,5 +1,5 @@
 // Scripts Lua du magasin de sessions (ADR-0023, ADR-0024 section 1) : création, validation, rotation,
-// révocations d'une session, liste, échecs. Les opérations liées à la génération du compte
+// révocations d'une session, liste, essais. Les opérations liées à la génération du compte
 // (promotion, révocations globales) sont dans session-generation-scripts.ts. ARGV[1] : préfixe.
 import { SESSION_LUA } from './session-lua.js';
 
@@ -120,19 +120,38 @@ return out
 `;
 
 /**
- * Échec de vérification dans une session (code TOTP ou de secours en attente, ré-authentification).
- * ARGV : préfixe, maintenant, empreinte, audience attendue, seuil. Rend nil (session absente),
- * {'counted', champs…} ou {'revoked', champs…} : au seuil, la session est supprimée.
+ * Réservation d'un essai de vérification (code en attente, ré-authentification, mot de passe actuel,
+ * preuve de l'ancien facteur), AVANT la vérification. ARGV : préfixe, maintenant, empreinte, audience
+ * attendue, limite. Rend 'reserved' (essai compté dans fa), 'exhausted' (limite atteinte) ou 'absent'.
  */
-export const RECORD_FAILURE_SCRIPT = `${SESSION_LUA}
+export const RESERVE_ATTEMPT_SCRIPT = `${SESSION_LUA}
 local member = ARGV[3]
 local f = usable(member, tonumber(ARGV[2]))
-if not f or f[4] ~= ARGV[4] then return false end
-f[14] = fmt((tonumber(f[14]) or 0) + 1)
-if tonumber(f[14]) >= tonumber(ARGV[5]) then
+if not f or f[4] ~= ARGV[4] then return 'absent' end
+local attempts = tonumber(f[14]) or 0
+if attempts >= tonumber(ARGV[5]) then return 'exhausted' end
+redis.call('HSET', P .. 'sess:' .. member, 'fa', fmt(attempts + 1))
+return 'reserved'
+`;
+
+/**
+ * Suite d'un essai réservé. ARGV : préfixe, maintenant, empreinte, audience attendue, limite, verdict
+ * ('failed', 'released' ou 'succeeded'). Un échec garde l'essai compté et supprime la session si la
+ * limite est atteinte ; un essai non vérifié est rendu ; une réussite remet le compteur à zéro. Rend
+ * 'kept', 'revoked' ou 'absent'.
+ */
+export const SETTLE_ATTEMPT_SCRIPT = `${SESSION_LUA}
+local member, verdict = ARGV[3], ARGV[6]
+local f = usable(member, tonumber(ARGV[2]))
+if not f or f[4] ~= ARGV[4] then return 'absent' end
+local attempts = tonumber(f[14]) or 0
+if verdict == 'failed' then
+  if attempts < tonumber(ARGV[5]) then return 'kept' end
   drop(member, f)
-  return {'revoked', unpack(f)}
+  return 'revoked'
 end
-redis.call('HSET', P .. 'sess:' .. member, 'fa', f[14])
-return {'counted', unpack(f)}
+local left = 0
+if verdict == 'released' then left = math.max(attempts - 1, 0) end
+redis.call('HSET', P .. 'sess:' .. member, 'fa', fmt(left))
+return 'kept'
 `;

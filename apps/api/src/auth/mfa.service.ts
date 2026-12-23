@@ -11,8 +11,11 @@ import { idleExpiresAt, type SessionStore } from '../session/session.types.js';
 import { AuthLimits } from './auth-limits.service.js';
 import { AuthSessions } from './auth-sessions.service.js';
 import { FactorVerifier, type SubmittedCode } from './factor-verifier.service.js';
+import { SessionAttempts } from './session-attempts.service.js';
 
 export const WRONG_CODE_MESSAGE = 'Code incorrect';
+/** La promotion ouvre une session neuve, sans essai compté. */
+const RULES = { refusal: WRONG_CODE_MESSAGE, onSuccess: 'left' } as const;
 
 @Injectable()
 export class MfaService {
@@ -21,6 +24,7 @@ export class MfaService {
     private readonly limits: AuthLimits,
     private readonly factors: FactorVerifier,
     private readonly sessions: AuthSessions,
+    private readonly attempts: SessionAttempts,
   ) {}
 
   async verify(
@@ -31,22 +35,18 @@ export class MfaService {
   ): Promise<AuthStepResponse> {
     const { audience, record, token } = session;
     await this.limits.check(request, audience, 'mfa');
-    const check = await this.factors.check(request, session, submitted, 'login');
-    if (check.status === 'locked') throw tooManyRequests(check.retryAfterMs);
-    if (
-      check.status === 'failed' ||
-      !(await this.factors.consume(request, session, check, 'login'))
-    ) {
-      await this.sessions.countFailure(request, reply, session);
-      throw new ApiError(401, { message: WRONG_CODE_MESSAGE });
-    }
+    await this.attempts.guarded(request, reply, session, RULES, async () => {
+      const check = await this.factors.check(request, session, submitted, 'login');
+      if (check.status === 'locked') throw tooManyRequests(check.retryAfterMs);
+      return check.status === 'verified' && this.factors.consume(request, session, check, 'login');
+    });
     const promoted = await this.store.promote({
       token,
       audience,
       stage: 'MFA_REQUIRED',
       sessionGeneration: record.generation,
     });
-    if (promoted === null) throw this.sessions.lost(reply, audience);
+    if (promoted === null) throw this.sessions.lost(reply, audience, WRONG_CODE_MESSAGE);
     return this.sessions.completed(request, reply, promoted, {
       via: 'password',
       secondFactor: submitted.method,

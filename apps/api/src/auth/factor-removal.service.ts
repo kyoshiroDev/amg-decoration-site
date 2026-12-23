@@ -10,6 +10,7 @@ import { AuthJournal } from './auth-journal.service.js';
 import { AuthLimits } from './auth-limits.service.js';
 import { FactorProofs } from './factor-proof.service.js';
 import { FactorVerifier } from './factor-verifier.service.js';
+import { WRONG_CODE_MESSAGE } from './mfa.service.js';
 import { SecretChanges } from './secret-changes.service.js';
 
 @Injectable()
@@ -37,7 +38,7 @@ export class FactorRemovalService {
     if ((await this.accounts.confirmedFactor(userId)) === null) throw new ApiError(409);
     const verified = await this.proofs.require(request, reply, session, body, 'disable');
 
-    const generation = await this.changes.begin(reply, session);
+    const generation = await this.changes.begin(reply, session, WRONG_CODE_MESSAGE);
     const outcome = await this.accounts.disableFactor(userId, verified.proof);
     if (outcome.status !== 'done' || outcome.consumed === null) {
       if (outcome.status === 'proof-refused') {
