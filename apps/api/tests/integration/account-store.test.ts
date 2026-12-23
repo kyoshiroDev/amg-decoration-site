@@ -4,7 +4,11 @@ import type { PrismaClient } from '@amg/api-db';
 import { afterAll, beforeAll } from 'vitest';
 import { PrismaAccountStore } from '../../src/auth/account/prisma-account-store.js';
 import { prismaClientFromConfig } from '../../src/database/database.module.js';
-import { describeAccountStoreContract } from '../support/account-store-contract.js';
+import {
+  describeAccountStoreContract,
+  type AccountSubject,
+} from '../support/account-store-contract.js';
+import { describeFactorChangesContract } from '../support/factor-changes-contract.js';
 import { DatabaseAccounts } from '../support/database-accounts.js';
 import { integrationConfig } from '../support/integration-env.js';
 
@@ -21,8 +25,10 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-describeAccountStoreContract('PostgreSQL', () => ({
+const subject = (): AccountSubject => ({
   store: new PrismaAccountStore(prisma),
   seed: (values) => accounts.seed(values),
   setStatus: (userId, status) => accounts.setStatus(userId, status),
-}));
+});
+describeAccountStoreContract('PostgreSQL', subject);
+describeFactorChangesContract('PostgreSQL', subject);

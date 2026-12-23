@@ -15,6 +15,8 @@ export interface AccountSeed {
   readonly factor?: StoredFactor | null;
   /** Empreintes des codes de secours. */
   readonly recoveryHmacs?: readonly Buffer<ArrayBuffer>[];
+  /** Empreinte d'un code d'enrôlement vivant (30 minutes). */
+  readonly enrollmentHmac?: Buffer<ArrayBuffer>;
 }
 
 export interface AccountSubject {

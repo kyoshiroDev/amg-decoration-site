@@ -35,6 +35,16 @@ export class DatabaseAccounts {
               },
             }),
         recoveryCodes: { create: recoveryHmacs.map((codeHmac) => ({ codeHmac })) },
+        ...(values.enrollmentHmac === undefined
+          ? {}
+          : {
+              enrollmentCodes: {
+                create: {
+                  codeHmac: values.enrollmentHmac,
+                  expiresAt: new Date(Date.now() + 30 * 60_000),
+                },
+              },
+            }),
       },
       select: { id: true },
     });

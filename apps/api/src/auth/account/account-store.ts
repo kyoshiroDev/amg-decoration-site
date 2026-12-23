@@ -3,6 +3,7 @@
 // mémoire tenu au même contrat (tests/support/account-store-contract.ts).
 import type { SessionAudience } from '../../session/session.types.js';
 import type { EncryptedTotpSecret } from '../totp-cipher.js';
+import type { CodesRegeneration, FactorEnrollment, SecretChangeOutcome } from './secret-change.js';
 
 export const ACCOUNT_STORE = Symbol('ACCOUNT_STORE');
 
@@ -53,4 +54,11 @@ export interface AccountStore {
    * consommée, ou compte devenu inactif ou sans mot de passe.
    */
   consumeProof(userId: string, proof: FactorProof): Promise<ConsumedProof | null>;
+  /** Code d'enrôlement vivant (un au plus par compte). */
+  liveEnrollmentCode(userId: string): Promise<StoredCode | null>;
+  /** Révoque ce code d'enrôlement (5 essais faux) ; sans effet s'il n'est plus vivant. */
+  revokeEnrollmentCode(codeId: string): Promise<void>;
+  /** Premier facteur ou remplacement, avec un lot neuf de codes de secours. */
+  enrollFactor(enrollment: FactorEnrollment): Promise<SecretChangeOutcome>;
+  regenerateRecoveryCodes(regeneration: CodesRegeneration): Promise<SecretChangeOutcome>;
 }

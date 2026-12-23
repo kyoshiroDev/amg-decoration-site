@@ -91,16 +91,24 @@ export class FactorVerifier {
     verified: VerifiedFactor,
     context: FactorContext,
   ): Promise<boolean> {
-    const { audience } = session;
-    const { userId } = session.record;
-    const consumed = await this.accounts.consumeProof(userId, verified.proof);
+    const consumed = await this.accounts.consumeProof(session.record.userId, verified.proof);
     if (consumed === null) {
-      const { method } = verified.proof;
-      await this.#failed(request, { audience, userId }, method, context, 'replay');
+      await this.replayed(request, session, verified, context);
       return false;
     }
-    await this.succeeded(request, session, verified, context, consumed);
+    await this.succeeded(request, session, verified, consumed, context);
     return true;
+  }
+
+  /** Preuve vérifiée mais consommée par une autre requête : tentative restée comptée. */
+  replayed(
+    request: FastifyRequest,
+    { audience, record }: AuthenticatedAccess,
+    { proof }: VerifiedFactor,
+    context: FactorContext,
+  ): Promise<void> {
+    const subject = { audience, userId: record.userId };
+    return this.#failed(request, subject, proof.method, context, 'replay');
   }
 
   /** Preuve consommée : compteurs de la tentative remis à zéro, événements. */
@@ -108,8 +116,8 @@ export class FactorVerifier {
     request: FastifyRequest,
     { audience, record }: AuthenticatedAccess,
     { proof, reservation }: VerifiedFactor,
-    context: FactorContext,
     { remaining }: ConsumedProof,
+    context: FactorContext,
   ): Promise<void> {
     const subject = { audience, userId: record.userId };
     await this.throttle.succeeded(reservation);

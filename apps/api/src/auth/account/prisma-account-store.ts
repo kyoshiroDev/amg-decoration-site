@@ -9,6 +9,8 @@ import type {
   StoredFactor,
 } from './account-store.js';
 import { consumeFactorProof, withLockedAccount } from './account-transactions.js';
+import { enrollFactor, regenerateRecoveryCodes } from './factor-transactions.js';
+import type { CodesRegeneration, FactorEnrollment, SecretChangeOutcome } from './secret-change.js';
 
 const ACCOUNT_FIELDS = {
   id: true,
@@ -73,5 +75,27 @@ export class PrismaAccountStore implements AccountStore {
 
   consumeProof(userId: string, proof: FactorProof): Promise<ConsumedProof | null> {
     return withLockedAccount(this.#prisma, userId, (tx) => consumeFactorProof(tx, userId, proof));
+  }
+
+  async liveEnrollmentCode(userId: string): Promise<StoredCode | null> {
+    const rows = await this.#prisma.$queryRaw<StoredCode[]>`
+      SELECT id::text AS "id", code_hmac AS "hmac" FROM public.enrollment_codes
+       WHERE user_id = CAST(${userId} AS uuid)
+         AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > now()`;
+    return rows[0] ?? null;
+  }
+
+  async revokeEnrollmentCode(codeId: string): Promise<void> {
+    await this.#prisma.$executeRaw`
+      UPDATE public.enrollment_codes SET revoked_at = now()
+       WHERE id = CAST(${codeId} AS uuid) AND consumed_at IS NULL AND revoked_at IS NULL`;
+  }
+
+  enrollFactor(enrollment: FactorEnrollment): Promise<SecretChangeOutcome> {
+    return enrollFactor(this.#prisma, enrollment);
+  }
+
+  regenerateRecoveryCodes(regeneration: CodesRegeneration): Promise<SecretChangeOutcome> {
+    return regenerateRecoveryCodes(this.#prisma, regeneration);
   }
 }

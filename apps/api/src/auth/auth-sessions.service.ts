@@ -136,10 +136,26 @@ export class AuthSessions {
     return this.#issue(reply, session);
   }
 
-  /** Échec compté dans la session ; au 5e, elle est supprimée et son cookie effacé. */
-  async countFailure(reply: FastifyReply, session: AuthenticatedAccess): Promise<void> {
-    const failure = await this.sessions.recordFailure(session.token, session.audience);
-    if (failure === null || failure.revoked) clearSessionCookie(reply, session.audience);
+  /**
+   * Échec compté dans la session ; au 5e, elle est supprimée et son cookie effacé (événement pour
+   * une session complète seulement : une session en attente n'a jamais été ouverte).
+   */
+  async countFailure(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    { audience, record, token }: AuthenticatedAccess,
+  ): Promise<void> {
+    const failure = await this.sessions.recordFailure(token, audience);
+    if (failure === null || failure.revoked) clearSessionCookie(reply, audience);
+    if (failure?.revoked !== true || record.stage !== 'AUTHENTICATED') return;
+    await this.journal.record(
+      request,
+      { audience, userId: record.userId },
+      {
+        type: 'SESSION_REVOKED',
+        details: { audience, reason: 'reauth-failures', sessionId: record.publicId },
+      },
+    );
   }
 
   /** Session perdue pendant l'opération (révoquée ou promue par une autre requête) : 401. */

@@ -4,13 +4,18 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { PrismaClient, SecurityEvent } from '@amg/api-db';
 import type { SessionAudience } from '@amg/shared-schemas';
 import type { LoadedApiConfig } from '../../src/config/config.module.js';
+import {
+  codeHmac,
+  formatCrockfordCode,
+  generateCrockfordCode,
+} from '../../src/auth/crockford-codes.js';
 import { PRISMA_CLIENT } from '../../src/database/database.module.js';
 import { JOURNAL_WRITER, SESSION_STORE } from '../../src/infrastructure/tokens.js';
 import type { SessionStore } from '../../src/session/session.types.js';
 import { createTestApp } from '../http/app.js';
 import { HOSTS } from '../http/support.js';
 import { Browser } from './browser.js';
-import { credentials, type TestCredentials } from './credentials.js';
+import { credentials, testKeys, type TestCredentials } from './credentials.js';
 import { DatabaseAccounts } from './database-accounts.js';
 import { integrationConfig } from './integration-env.js';
 
@@ -69,6 +74,19 @@ export class RealApp {
     const passwordHash = status === 'INVITED' ? null : (created.seed.passwordHash ?? null);
     const { id, email } = await this.accounts.seed({ ...created.seed, status, passwordHash });
     return { ...created, id, email, role };
+  }
+
+  /** Code d'enrôlement vivant (30 minutes), tel qu'affiché. */
+  async issueEnrollmentCode(userId: string): Promise<string> {
+    const code = generateCrockfordCode();
+    await this.accounts.prisma.enrollmentCode.create({
+      data: {
+        userId,
+        codeHmac: codeHmac(testKeys, 'enrollment', userId, code),
+        expiresAt: new Date(Date.now() + 30 * 60_000),
+      },
+    });
+    return formatCrockfordCode(code);
   }
 
   /** Événements d'un compte, du plus ancien au plus récent. */

@@ -3,9 +3,20 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { SessionAudience } from '@amg/shared-schemas';
 import { randomUUID } from 'node:crypto';
 import type { SecurityEventInput } from '@amg/api-db';
+import {
+  codeHmac,
+  formatCrockfordCode,
+  generateCrockfordCode,
+} from '../../src/auth/crockford-codes.js';
 import { Browser } from '../support/browser.js';
-import { PASSWORD, credentials, totpCode, type TestCredentials } from '../support/credentials.js';
-import type { MemoryAccount } from '../support/memory-account-store.js';
+import {
+  PASSWORD,
+  credentials,
+  testKeys,
+  totpCode,
+  type TestCredentials,
+} from '../support/credentials.js';
+import { liveMemoryCode, type MemoryAccount } from '../support/memory-account-store.js';
 import {
   memoryInfrastructure,
   type MemoryInfrastructure,
@@ -54,6 +65,14 @@ export class AuthTestApp {
       ...overrides,
     });
     return { ...created, account };
+  }
+
+  /** Code d'enrôlement vivant du compte, tel qu'affiché. */
+  issueEnrollmentCode({ account }: SeededAccount): string {
+    const code = generateCrockfordCode();
+    const hmac = codeHmac(testKeys, 'enrollment', account.id, code);
+    account.enrollmentCode = liveMemoryCode(hmac, this.infra.clock.now());
+    return formatCrockfordCode(code);
   }
 
   code(seeded: SeededAccount, offset = 0): string {

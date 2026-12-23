@@ -1,19 +1,26 @@
-// Les comptes en mémoire des tests HTTP respectent le même contrat que ceux de PostgreSQL (éprouvé
+// Les comptes en mémoire des tests HTTP respectent les mêmes contrats que ceux de PostgreSQL (éprouvés
 // contre une vraie base par tests/integration/account-store.test.ts).
 import { randomUUID } from 'node:crypto';
-import { describeAccountStoreContract } from '../support/account-store-contract.js';
-import { MemoryAccountStore } from '../support/memory-account-store.js';
+import {
+  describeAccountStoreContract,
+  type AccountSubject,
+} from '../support/account-store-contract.js';
+import { describeFactorChangesContract } from '../support/factor-changes-contract.js';
+import { MemoryAccountStore, liveMemoryCode } from '../support/memory-account-store.js';
 import { TestClock } from '../support/memory-session-store.js';
 
-describeAccountStoreContract('mémoire (tests HTTP)', () => {
-  const store = new MemoryAccountStore(new TestClock());
+function subject(): AccountSubject {
+  const clock = new TestClock();
+  const store = new MemoryAccountStore(clock);
   return {
     store,
-    seed: ({ recoveryHmacs = [], ...values } = {}) =>
+    seed: ({ recoveryHmacs = [], enrollmentHmac, ...values } = {}) =>
       Promise.resolve(
         store.seed({
           ...values,
           recoveryCodes: recoveryHmacs.map((hmac) => ({ id: randomUUID(), hmac, consumed: false })),
+          enrollmentCode:
+            enrollmentHmac === undefined ? null : liveMemoryCode(enrollmentHmac, clock.now()),
         }),
       ),
     setStatus: (userId, status) => {
@@ -22,4 +29,7 @@ describeAccountStoreContract('mémoire (tests HTTP)', () => {
       return Promise.resolve();
     },
   };
-});
+}
+
+describeAccountStoreContract('mémoire (tests HTTP)', subject);
+describeFactorChangesContract('mémoire (tests HTTP)', subject);

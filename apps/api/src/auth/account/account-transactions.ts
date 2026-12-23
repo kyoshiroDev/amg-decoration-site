@@ -15,6 +15,8 @@ export interface LockedAccount {
   readonly status: AccountStatus;
   readonly role: SessionAudience;
   readonly passwordHash: string | null;
+  /** Heure de la base au début de la transaction, à la milliseconde comme les colonnes. */
+  readonly now: Date;
 }
 
 /** Transaction dont `run` ne commence qu'une fois le compte verrouillé ; `null` : compte inconnu. */
@@ -25,7 +27,8 @@ export function withLockedAccount<T>(
 ): Promise<T | null> {
   return prisma.$transaction(async (tx) => {
     const rows = await tx.$queryRaw<LockedAccount[]>`
-      SELECT status::text AS "status", role::text AS "role", password_hash AS "passwordHash"
+      SELECT status::text AS "status", role::text AS "role", password_hash AS "passwordHash",
+             CAST(now() AS timestamptz(3)) AS "now"
         FROM public.users WHERE id = CAST(${userId} AS uuid) FOR UPDATE`;
     const account = rows[0];
     return account === undefined ? null : run(tx, account);
@@ -55,6 +58,19 @@ async function consumeRecoveryCode(
      WHERE c.id = CAST(${codeId} AS uuid) AND c.user_id = CAST(${userId} AS uuid)
        AND c.consumed_at IS NULL
        AND u.id = c.user_id AND u.status = 'ACTIVE' AND u.password_hash IS NOT NULL`;
+  return updated === 1;
+}
+
+/** Consomme un code d'enrôlement vivant (échéance jugée par la base) ; `false` : trop tard. */
+export async function consumeEnrollmentCode(
+  tx: Transaction,
+  userId: string,
+  codeId: string,
+): Promise<boolean> {
+  const updated = await tx.$executeRaw`
+    UPDATE public.enrollment_codes SET consumed_at = now()
+     WHERE id = CAST(${codeId} AS uuid) AND user_id = CAST(${userId} AS uuid)
+       AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > statement_timestamp()`;
   return updated === 1;
 }
 

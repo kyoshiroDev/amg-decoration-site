@@ -133,6 +133,24 @@ export const securityEventSchema = z.discriminatedUnion('type', [
     }),
   }),
   z.strictObject({
+    type: z.literal('MFA_ENROLLED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      replaced: z.boolean(),
+      context: z.enum(['login', 'activation', 'settings']),
+    }),
+  }),
+  z.strictObject({
+    type: z.literal('RECOVERY_CODES_REGENERATED'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      count: z.literal(10),
+      reason: z.enum(['enrollment', 'regenerate']),
+    }),
+  }),
+  z.strictObject({
     type: z.literal('RECOVERY_CODE_USED'),
     ...common,
     details: z.strictObject({
@@ -157,9 +175,23 @@ export const securityEventSchema = z.discriminatedUnion('type', [
     ...common,
     details: z.strictObject({
       audience: journalAudienceSchema,
-      /** `self` : fermée par son titulaire ; `limit` : la plus ancienne, au-delà de la limite. */
-      reason: z.enum(['self', 'limit']),
+      /**
+       * `self` : fermée par son titulaire ; `limit` : la plus ancienne, au-delà de la limite ;
+       * `reauth-failures` : 5 ré-authentifications ou preuves du facteur manquées.
+       */
+      reason: z.enum(['self', 'limit', 'reauth-failures']),
       sessionId: journalSessionIdSchema,
+    }),
+  }),
+  z.strictObject({
+    type: z.literal('SESSIONS_REVOKED_ALL'),
+    ...common,
+    details: z.strictObject({
+      audience: journalAudienceSchema,
+      reason: z.enum(['others', 'password', 'activation', 'mfa', 'operator']),
+      count: z.number().int().min(0).max(20),
+      /** Session gardée ou ouverte par l'opération ; `null` : aucune. */
+      keptSessionId: journalSessionIdSchema.nullable(),
     }),
   }),
   z.strictObject({

@@ -37,7 +37,7 @@ export class MfaService {
       check.status === 'failed' ||
       !(await this.factors.consume(request, session, check, 'login'))
     ) {
-      await this.sessions.countFailure(reply, session);
+      await this.sessions.countFailure(request, reply, session);
       throw new ApiError(401, { message: WRONG_CODE_MESSAGE });
     }
     const promoted = await this.store.promote({
